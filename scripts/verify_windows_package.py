@@ -29,7 +29,7 @@ def main():
     app, python = root / manifest['executable'], root / 'runtime/python/python.exe'
     if not app.is_file() or not python.is_file():
         raise FileNotFoundError('成品或自带运行时缺失。')
-    with tempfile.TemporaryDirectory(prefix='keyboard-macro-check-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='keyboard-macro-check-', ignore_cleanup_errors=True) as temporary:
         data = Path(temporary)
         seed = {'profiles': [{'id': 1, 'name': '验收配置', 'program': '', 'macros': []}],
                 'selectedProfile': 1, 'selectedMacro': None, 'showMacroNames': True, 'macroEnabled': False}

@@ -111,7 +111,7 @@ def main():
                     '当前没有声称修复 DNF 命中掉帧；SteamOS/Wine 兼容性未验证。\n'
                     '卸载：退出软件后删除解压目录即可；用户配置不会自动删除。\n')
     (package / '使用说明.txt').write_text(instructions, encoding='utf-8-sig')
-    run([sys.executable, 'scripts/verify_windows_package.py', package])
+    run([sys.executable, '-X', 'utf8', 'scripts/verify_windows_package.py', package])
     # 清理本次新建构建目录中的验收产物，保留源码目录的日志和用户配置。
     generated_logs = package / 'logs'
     if generated_logs.exists():
