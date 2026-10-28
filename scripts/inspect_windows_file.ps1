@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Path,[switch]$Installer)
+﻿param([Parameter(Mandatory=$true)][string]$Path,[switch]$Installer)
 $ErrorActionPreference='Stop'
 if($Installer){
  $signature=Get-AuthenticodeSignature -LiteralPath $Path
