@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+    <Product>按键助手</Product>
+    <AssemblyTitle>按键助手</AssemblyTitle>
+    <Description>桌面按键宏与连发助手</Description>
+  </PropertyGroup>
+</Project>
