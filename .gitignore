@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+logs/
+.venv/
+node_modules/
+dist/
+target/
+DesktopHost/bin/
+DesktopHost/obj/
+.env*
+*.log
+.venv.before-*/
+*.py[cod]

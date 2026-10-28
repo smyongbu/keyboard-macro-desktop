@@ -1,0 +1,56 @@
+name: Windows 便携版
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: 校验并恢复官方构建字体
+        run: python -X utf8 scripts/restore_build_fonts.py
+      - name: 检查源码与打包清单
+        run: |
+          python -X utf8 -m py_compile dev.py diagnose.py performance.py scripts/build_windows.py scripts/verify_windows_package.py
+          python -X utf8 scripts/build_windows.py --check
+      - name: 读取正式版本
+        id: version
+        shell: pwsh
+        run: |
+          $releaseVersion = ([xml](Get-Content -LiteralPath Version.props -Raw)).Project.PropertyGroup.Version
+          "version=$releaseVersion" >> $env:GITHUB_OUTPUT
+      - name: 构建并验证 Windows x64 便携包
+        run: python -X utf8 scripts/build_windows.py
+      - name: 保存版本化成品与校验结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyboard-macro-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            dist/验收结果-*.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: 保存构建失败诊断
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-diagnostics
+          path: |
+            dist/**/logs/**
+            logs/**
+          if-no-files-found: ignore
+          retention-days: 7

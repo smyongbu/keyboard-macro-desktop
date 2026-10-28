@@ -1,0 +1,97 @@
+.top {
+  padding-right: 0;
+  user-select: none;
+}
+
+.top-right {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: 14px;
+}
+
+.window-controls {
+  display: flex;
+  align-self: stretch;
+}
+
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.window-controls button:hover {
+  background: #e8eeea;
+}
+
+.window-controls .window-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.window-minimize-icon {
+  width: 10px;
+  height: 1px;
+  background: currentColor;
+}
+
+.window-close-icon {
+  position: relative;
+  width: 12px;
+  height: 12px;
+}
+
+.window-close-icon::before,
+.window-close-icon::after {
+  position: absolute;
+  top: 0;
+  left: 5.5px;
+  width: 1px;
+  height: 13px;
+  background: currentColor;
+  content: "";
+}
+
+.window-close-icon::before { transform: rotate(45deg); }
+.window-close-icon::after { transform: rotate(-45deg); }
+
+html.desktop-host,
+html.desktop-host body {
+  width: 100%;
+  height: 100%;
+  background: #fff;
+}
+
+html.desktop-host body {
+  padding: 0;
+  overflow: hidden;
+}
+
+html.desktop-host .app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html.desktop-host .workspace {
+  flex: 1;
+  min-height: 0;
+}
+
+html.desktop-host .top { flex: none; }
+
+@media (max-width: 730px) {
+  .top-right { gap: 4px; }
+  .window-controls button { width: 38px; }
+}

@@ -1,0 +1,5 @@
+@font-face{font-family:AppSourceHanSansSC;src:url("assets/fonts/SourceHanSansSC-Normal.otf") format("opentype");font-style:normal;font-weight:350;font-display:swap}
+@font-face{font-family:AppSourceHanSansSC;src:url("assets/fonts/SourceHanSansSC-Regular.otf") format("opentype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:AppSourceHanSansSC;src:url("assets/fonts/SourceHanSansSC-Medium.otf") format("opentype");font-style:normal;font-weight:500;font-display:swap}
+:root,button,input,select,textarea{font-family:AppSourceHanSansSC,"Microsoft YaHei UI",sans-serif;font-synthesis-weight:none}
+strong,b,h1,h2,h3,h4{font-weight:500}
