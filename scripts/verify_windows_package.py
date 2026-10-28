@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import json
+import shutil
 import os
 import socket
 import subprocess
@@ -35,7 +36,7 @@ def main():
         (data / '配置.json').write_text(json.dumps(seed, ensure_ascii=False), encoding='utf-8')
         env = {**os.environ, 'KEYBOARD_MACRO_DATA_ROOT': str(data), 'PYTHONUTF8': '1',
                'DOTNET_MULTILEVEL_LOOKUP': '0', 'PYTHONDONTWRITEBYTECODE': '1'}
-        version = execute(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', Path(__file__).with_name('inspect_windows_file.ps1'), '-Path', app], root, env)
+        version = execute([shutil.which('pwsh') or 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', Path(__file__).with_name('inspect_windows_file.ps1'), '-Path', app], root, env)
         metadata = json.loads(version)
         if not metadata['FileVersion'].startswith(manifest['version'] + '.') or not metadata['ProductVersion'].startswith(manifest['version']):
             raise RuntimeError('实际 EXE 版本与应用清单不一致。')

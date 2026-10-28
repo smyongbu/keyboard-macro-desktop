@@ -100,7 +100,7 @@ def main():
         (package / name).write_bytes(command.encode('ascii'))
     installer = package / '安装WebView2.exe'
     download('https://go.microsoft.com/fwlink/p/?LinkId=2124703', installer)
-    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ROOT / 'scripts/inspect_windows_file.ps1', '-Path', installer, '-Installer'])
+    run([shutil.which('pwsh') or 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ROOT / 'scripts/inspect_windows_file.ps1', '-Path', installer, '-Installer'])
     instructions = (f'按键助手 {version} · Windows x64 便携版\n\n'
                     f'完整解压到可写文件夹，双击“{executable}”启动。不要只拷贝 EXE，也不要在压缩包内直接运行。\n'
                     '已附带 .NET 与 Python 运行环境，无需开发 SDK。若缺少 WebView2，运行“安装WebView2.exe”安装微软运行时。\n'
