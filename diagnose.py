@@ -54,7 +54,7 @@ def prepare_app():
     log('开始编译当前源码')
     run_command([dotnet, 'build', str(ROOT / 'DesktopHost/KeyboardMacro.csproj'),
                  '-c', 'Release', '--nologo', '--no-restore'])
-    app = ROOT / 'DesktopHost/bin/Release/net8.0-windows/KeyboardMacro.exe'
+    app = ROOT / 'DesktopHost/bin/Release/net48/KeyboardMacro.exe'
     if not app.is_file():
         raise RuntimeError('编译后未找到当前源码入口。')
     log('源码编译完成')

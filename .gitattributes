@@ -1,0 +1,2 @@
+# 保留上游依赖的原始字节，避免 Windows 自动换行破坏固定哈希。
+NativeHost/third_party/** -text -whitespace

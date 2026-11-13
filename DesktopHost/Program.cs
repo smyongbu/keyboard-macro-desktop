@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -13,6 +14,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--runtime-check")
+        {
+            using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false));
+            output.WriteLine(JsonSerializer.Serialize(new { clr = Environment.Version.ToString(), x64 = Environment.Is64BitProcess }));
+            return;
+        }
         if (args.Length == 1 && args[0] == "--webview-check")
         {
             try { _ = CoreWebView2Environment.GetAvailableBrowserVersionString(); }
@@ -38,7 +45,8 @@ internal static class Program
         }
         try
         {
-            ApplicationConfiguration.Initialize();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
             var sourceRoot = ResolveSourceRoot(args);
             HostLog.Configure(sourceRoot);
             var startupCheck = args.Contains("--startup-check");
@@ -49,7 +57,7 @@ internal static class Program
                 foreach (var other in Process.GetProcesses())
                 {
                     using (other)
-                        if (other.Id != Environment.ProcessId && (other.ProcessName.Equals("KeyboardMacro", StringComparison.OrdinalIgnoreCase) || other.ProcessName.StartsWith("按键助手-", StringComparison.OrdinalIgnoreCase)))
+                        if (other.Id != RuntimeCompat.ProcessId && (other.ProcessName.Equals("KeyboardMacro", StringComparison.OrdinalIgnoreCase) || other.ProcessName.StartsWith("按键助手-", StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidOperationException("请先关闭已打开的按键助手，再启动卡顿诊断，避免两个宏同时发键。");
                 }
             }
@@ -99,6 +107,7 @@ internal sealed class MainWindow : Form
         this.sourceRoot = sourceRoot;
         this.startupCheck = startupCheck;
         Text = "按键助手";
+        Font = new Font("Segoe UI", 9f);
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -121,7 +130,7 @@ internal sealed class MainWindow : Form
             diagnosticHeartbeat.Tick += (_, _) =>
             {
                 var now = Stopwatch.GetTimestamp();
-                RuntimeDiagnostics.Active?.UiDelay.Record(Math.Max(0, Stopwatch.GetElapsedTime(previousHeartbeat, now).TotalMilliseconds - 100));
+                RuntimeDiagnostics.Active?.UiDelay.Record(Math.Max(0, RuntimeCompat.Elapsed(previousHeartbeat, now).TotalMilliseconds - 100));
                 previousHeartbeat = now;
                 if (RuntimeDiagnostics.Active is null) diagnosticHeartbeat.Stop();
             };
@@ -152,14 +161,16 @@ internal sealed class MainWindow : Form
                     await browser.CoreWebView2.ExecuteScriptAsync("""
                         (async () => {
                           try {
-                            const faces = await Promise.all([350,400,500].map(weight => document.fonts.load(`${weight} 14px "AppSourceHanSansSC"`)));
+                            await document.fonts.ready;
                             for (let i=0; i<100 && document.getElementById('enable-macros')?.disabled; i++)
                               await new Promise(resolve => setTimeout(resolve, 50));
                             const state = await (await fetch('/api/state')).json();
                             const check = {
                               type:'startup-check-result',
                               title:document.title === '按键助手',
-                              fonts:faces.every(items => items.length > 0 && items.every(face => face.status === 'loaded')),
+                              fonts:document.fonts.size === 0 &&
+                                getComputedStyle(document.documentElement).fontFamily.includes('system-ui') &&
+                                document.fonts.check('14px system-ui', '按键助手'),
                               controls:!!document.getElementById('enable-macros') && !document.getElementById('enable-macros').disabled,
                               macroDisabled:state.state?.macroEnabled === false,
                               demoDisabled:new URLSearchParams(location.search).get('dev') !== '1'
@@ -185,7 +196,7 @@ internal sealed class MainWindow : Form
 
     private void HandleWindowCommand(string command)
     {
-        if (command.StartsWith('{'))
+        if (command.StartsWith("{", StringComparison.Ordinal))
         {
             HandleMacroCommand(command);
             return;
@@ -240,7 +251,7 @@ internal sealed class MainWindow : Form
         if (IsDisposed || browser.CoreWebView2 is null) return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => PostMacroStatus(message, enabled));
+            BeginInvoke(new Action(() => PostMacroStatus(message, enabled)));
             return;
         }
         browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "macro-status", enabled, message }));
@@ -265,6 +276,22 @@ internal sealed class MainWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        // 保留 WS_THICKFRAME 的系统缩放能力，但让网页覆盖包括顶边在内的整个窗口。
+        // 否则 Windows 会在网页按钮上方保留一条无法由 CSS 覆盖的非客户区。
+        const int wmNcCalcSize = 0x0083;
+        if (message.Msg == wmNcCalcSize && message.WParam != IntPtr.Zero)
+        {
+            message.Result = IntPtr.Zero;
+            return;
+        }
+        // 保留 WS_THICKFRAME 的系统缩放能力，但让网页覆盖包括顶边在内的整个窗口。
+        // 否则 Windows 会在网页按钮上方保留一条无法由 CSS 覆盖的非客户区。
+        const int wmNcCalcSize = 0x0083;
+        if (message.Msg == wmNcCalcSize && message.WParam != IntPtr.Zero)
+        {
+            message.Result = IntPtr.Zero;
+            return;
+        }
         if (message.Msg == 0x0112 && ((long)message.WParam & 0xfff0) == 0xf030) return;
         const int wmNcHitTest = 0x0084;
         const int htClient = 1;
@@ -300,9 +327,13 @@ internal sealed class MainWindow : Form
 
     private static int ReservePort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        try
+        {
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+        finally { listener.Stop(); }
     }
 
     private async Task WaitForServerAsync(string url)
@@ -334,7 +365,8 @@ internal sealed class MainWindow : Form
         if (server is null) return;
         try
         {
-            if (!server.HasExited) server.Kill(entireProcessTree: true);
+            // 此服务只使用线程，不派生子进程；仅终止本窗口创建的 Python 进程。
+            if (!server.HasExited) { server.Kill(); server.WaitForExit(5000); }
             server.Dispose();
         }
         catch { }
@@ -361,6 +393,6 @@ internal static class HostLog
         var path = Path.Combine(directory, name);
         var bytes = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:O} {message}{Environment.NewLine}");
         using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        stream.Write(bytes);
+        stream.Write(bytes, 0, bytes.Length);
     }
 }

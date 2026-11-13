@@ -1,4 +1,4 @@
-param([switch]$Check,[switch]$SimulateFailure,[ValidateSet('diagnose.py','performance.py')][string]$EntryScript='diagnose.py',[Parameter(ValueFromRemainingArguments=$true)][string[]]$ForwardArgs)
+﻿param([switch]$Check,[switch]$SimulateFailure,[ValidateSet('diagnose.py','performance.py')][string]$EntryScript='diagnose.py',[Parameter(ValueFromRemainingArguments=$true)][string[]]$ForwardArgs)
 $ErrorActionPreference='Stop'
 $env:PYTHONUTF8='1'
 $root=$PSScriptRoot

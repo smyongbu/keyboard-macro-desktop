@@ -8,13 +8,14 @@ internal static class DiagnosticsChecks
     internal static void Run(string sourceRoot)
     {
         KeyboardEventChecks.Run();
+        RuntimeCompatChecks.Run();
         var metric = new TimingMetric();
         var watch = Stopwatch.StartNew();
         Parallel.For(0, 4, _ => { for (var i = 0; i < 10000; i++) metric.Record(0.25); });
         var result = metric.Take();
         Require(result.次数 == 40000 && result.总毫秒 == 10000 && result.最大毫秒 == 0.25, "并发采样丢失");
         Require(metric.Take().次数 == 0, "采样未清零");
-        var checkRoot = Path.Combine(sourceRoot, "logs", "诊断自检", Guid.NewGuid().ToString("N")[..8]);
+        var checkRoot = Path.Combine(sourceRoot, "logs", "诊断自检", Guid.NewGuid().ToString("N").Substring(0, 8));
         using (var diagnostic = new RuntimeDiagnostics(checkRoot, 1))
         {
             diagnostic.Hook.Record(2);

@@ -1,56 +1,43 @@
-name: Windows 便携版
-
+name: Windows C++ 单文件版
 on:
   workflow_dispatch:
   push:
     branches: [main]
-
 permissions:
   contents: read
-
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: 校验并恢复官方构建字体
-        run: python -X utf8 scripts/restore_build_fonts.py
-      - name: 检查源码与打包清单
-        run: |
-          python -X utf8 -m py_compile dev.py diagnose.py performance.py scripts/build_windows.py scripts/verify_windows_package.py
-          python -X utf8 scripts/build_windows.py --check
-      - name: 读取正式版本
-        id: version
+      - name: 准备构建环境
         shell: pwsh
         run: |
-          $releaseVersion = ([xml](Get-Content -LiteralPath Version.props -Raw)).Project.PropertyGroup.Version
-          "version=$releaseVersion" >> $env:GITHUB_OUTPUT
-      - name: 构建并验证 Windows x64 便携包
-        run: python -X utf8 scripts/build_windows.py
-      - name: 保存版本化成品与校验结果
+          python -m venv .venv
+          python -X utf8 scripts/restore_native_sdk.py
+          $sdk = Join-Path $pwd 'logs/native-sdk/1.0.4191.47'
+          "KEYBOARD_MACRO_WEBVIEW_SDK=$sdk" >> $env:GITHUB_ENV
+      - name: 编译 C++ 单文件并验证
+        run: |
+          .venv/Scripts/python.exe -X utf8 scripts/build_native.py
+          .venv/Scripts/python.exe -X utf8 scripts/verify_native.py
+      - name: 保存成品与验证证据
         uses: actions/upload-artifact@v4
         with:
-          name: keyboard-macro-${{ steps.version.outputs.version }}-win-x64
+          name: keyboard-macro-cpp-win-x64
           path: |
-            dist/*.zip
-            dist/*.sha256
-            dist/验收结果-*.json
+            dist/native/*.exe
+            logs/C++验收-*/验收结果.json
           if-no-files-found: error
           retention-days: 14
-      - name: 保存构建失败诊断
+      - name: 保存失败日志
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-build-diagnostics
-          path: |
-            dist/**/logs/**
-            logs/**
+          name: cpp-build-diagnostics
+          path: logs/C++验收-*/隔离配置/logs/**
           if-no-files-found: ignore
-          retention-days: 7

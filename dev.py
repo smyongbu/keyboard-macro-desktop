@@ -188,8 +188,7 @@ def main():
                 self.end_headers()
                 self.wfile.write(payload)
                 return
-            font_files = {'/assets/fonts/SourceHanSansSC-Normal.otf', '/assets/fonts/SourceHanSansSC-Regular.otf', '/assets/fonts/SourceHanSansSC-Medium.otf'}
-            if path not in ('/style.css', '/sidebar.css', '/window.css', '/fonts.css', '/app.js', '/favicon.ico') and path not in font_files:
+            if path not in ('/style.css', '/sidebar.css', '/window.css', '/fonts.css', '/app.js', '/favicon.ico'):
                 self.send_error(404)
                 return
             super().do_GET()

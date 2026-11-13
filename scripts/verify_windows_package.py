@@ -38,6 +38,11 @@ def main():
                'DOTNET_MULTILEVEL_LOOKUP': '0', 'PYTHONDONTWRITEBYTECODE': '1'}
         version = execute([shutil.which('pwsh') or 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', Path(__file__).with_name('inspect_windows_file.ps1'), '-Path', app], root, env)
         metadata = json.loads(version)
+        runtime = json.loads(execute([app, '--runtime-check'], root, env))
+        assert runtime['clr'].startswith('4.') and runtime['x64'] is True
+        assert not (root / 'coreclr.dll').exists() and not (root / 'hostfxr.dll').exists()
+        assert not list(root.glob('Presentation*.dll'))
+        assert (root / (app.name + '.config')).is_file()
         if not metadata['FileVersion'].startswith(manifest['version'] + '.') or not metadata['ProductVersion'].startswith(manifest['version']):
             raise RuntimeError('实际 EXE 版本与应用清单不一致。')
         execute([app, '--precision-check'], root, env)
@@ -79,9 +84,10 @@ def main():
                 assert error.code == 400
             with urllib.request.urlopen(base + '/api/windows') as response:
                 assert isinstance(json.load(response)['windows'], list)
-            for name in ('Normal', 'Regular', 'Medium'):
-                with urllib.request.urlopen(base + '/assets/fonts/SourceHanSansSC-' + name + '.otf') as response:
-                    assert len(response.read()) > 1000000
+            with urllib.request.urlopen(base + '/fonts.css') as response:
+                css = response.read().decode('utf-8')
+                assert 'system-ui' in css and '@font-face' not in css and 'url(' not in css
+            assert not list(root.rglob('*.otf')) and not list(root.rglob('*.woff*'))
             failed = subprocess.run([str(python), '-X', 'utf8', str(root / 'dev.py'), '--no-browser', '--port', str(port)],
                                     cwd=root, env=env, capture_output=True, timeout=10)
             assert failed.returncode != 0
@@ -89,7 +95,7 @@ def main():
         finally:
             server.terminate()
             server.communicate(timeout=10)
-        # 真正启动成品 WebView2 窗口，验收自带字体及界面桥接，然后自动退出。
+        # 真正启动成品 WebView2 窗口，验收系统字体及界面桥接，然后自动退出。
         webview = subprocess.run([str(app), '--webview-check'], cwd=root, env=env, capture_output=True, timeout=15)
         if webview.returncode:
             if os.environ.get('GITHUB_ACTIONS') != 'true':
@@ -98,7 +104,7 @@ def main():
         execute([app, root, '--startup-check'], root, env, timeout=65)
         ui = json.loads((root / 'logs/启动验收.json').read_text(encoding='utf-8'))
         assert all(ui.get(key) is True for key in ('title', 'fonts', 'controls', 'macroDisabled', 'demoDisabled'))
-        report = {'version': manifest['version'], 'metadata': metadata, 'startup': ui,
+        report = {'version': manifest['version'], 'metadata': metadata, 'runtime': runtime, 'startup': ui,
                   'result': '通过：自带运行时、发键边界、性能自检、配置读写、可控失败、正式策略及真实界面加载；未发送真实按键。'}
         (root.parent / ('验收结果-' + manifest['version'] + '.json')).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         print(json.dumps(report, ensure_ascii=False), flush=True)

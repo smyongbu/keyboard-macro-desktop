@@ -15,7 +15,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
     private readonly ManualResetEvent stop = new(false);
     private readonly Thread writer;
     private readonly string directory;
-    private readonly string session = Guid.NewGuid().ToString("N")[..8];
+    private readonly string session = Guid.NewGuid().ToString("N").Substring(0, 8);
     private readonly int durationSeconds;
     private readonly Dictionary<int, double> gameCpu = new();
     private readonly JsonSerializerOptions jsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -26,13 +26,13 @@ internal sealed class RuntimeDiagnostics : IDisposable
         this.durationSeconds = durationSeconds;
         directory = Path.Combine(sourceRoot, "logs", "卡顿诊断");
         Directory.CreateDirectory(directory);
-        Write(false, new { 类型 = "开始", 说明 = "只采集计数和耗时，不记录按键内容，不测量游戏帧率", 最长秒数 = durationSeconds, 进程 = Environment.ProcessId, 发键协议 = "keybd_event-有效虚拟键与扫描码", 构建标识 = typeof(MacroEngine).Module.ModuleVersionId });
+        Write(false, new { 类型 = "开始", 说明 = "只采集计数和耗时，不记录按键内容，不测量游戏帧率", 最长秒数 = durationSeconds, 进程 = RuntimeCompat.ProcessId, 发键协议 = "keybd_event-有效虚拟键与扫描码", 构建标识 = typeof(MacroEngine).Module.ModuleVersionId });
         Active = this;
         writer = new Thread(Collect) { IsBackground = true, Name = "卡顿诊断记录", Priority = ThreadPriority.Lowest };
         writer.Start();
     }
 
-    internal static double Elapsed(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    internal static double Elapsed(long started) => RuntimeCompat.Elapsed(started).TotalMilliseconds;
 
     private void Collect()
     {
@@ -47,7 +47,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
             {
                 stopping = stop.WaitOne(1000);
                 var now = Stopwatch.GetTimestamp();
-                var elapsed = Stopwatch.GetElapsedTime(lastTime, now).TotalMilliseconds;
+                var elapsed = RuntimeCompat.Elapsed(lastTime, now).TotalMilliseconds;
                 process.Refresh();
                 var cpu = process.TotalProcessorTime.TotalMilliseconds;
                 var hook = Hook.Take();
@@ -70,7 +70,7 @@ internal sealed class RuntimeDiagnostics : IDisposable
                     Write(true, new { 类型 = "延迟提示", 说明 = "较长等待仅用于关联卡顿，不能单独证明掉帧原因", 输入回调 = hook, 发键调用 = send, 调度迟到 = schedule, 界面心跳 = ui });
                 lastTime = now;
                 lastCpu = cpu;
-                if (Stopwatch.GetElapsedTime(initialTime).TotalSeconds >= durationSeconds) stopping = true;
+                if (RuntimeCompat.Elapsed(initialTime).TotalSeconds >= durationSeconds) stopping = true;
             }
             Write(false, new { 类型 = "结束", 说明 = "采样已结束，宏执行方式未改变" });
         }
@@ -111,7 +111,10 @@ internal sealed class RuntimeDiagnostics : IDisposable
     {
         var path = Path.Combine(directory, error ? "错误.jsonl" : "运行.jsonl");
         if (File.Exists(path) && new FileInfo(path).Length >= 1024 * 1024)
-            File.Move(path, path + ".1", overwrite: true);
+        {
+            if (File.Exists(path + ".1")) File.Delete(path + ".1");
+            File.Move(path, path + ".1");
+        }
         var line = JsonSerializer.Serialize(new { 时间 = DateTimeOffset.Now, 操作编号 = session, 数据 = data }, jsonOptions);
         File.AppendAllText(path, line + Environment.NewLine, new UTF8Encoding(false));
     }

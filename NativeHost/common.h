@@ -1,0 +1,184 @@
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <tlhelp32.h>
+#include <wrl.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+#include "third_party/nlohmann/json.hpp"
+
+namespace km {
+using Json = nlohmann::json;
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+struct Handle {
+    HANDLE value = nullptr;
+    explicit Handle(HANDLE v = nullptr) : value(v) {}
+    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    operator HANDLE() const { return value; }
+};
+
+inline std::wstring Wide(const std::string& text) {
+    if (text.empty()) return {};
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (!size) throw std::runtime_error("UTF-8 文本无效");
+    std::wstring result(size, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), size);
+    return result;
+}
+inline std::string Utf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string result(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), size, nullptr, nullptr);
+    return result;
+}
+inline std::wstring Environment(const wchar_t* name) {
+    DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!size) return {};
+    std::wstring result(size, L'\0');
+    result.resize(GetEnvironmentVariableW(name, result.data(), size));
+    return result;
+}
+inline fs::path LocalData() {
+    PWSTR path = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path))) throw std::runtime_error("无法定位本地数据目录");
+    fs::path result(path); CoTaskMemFree(path); return result;
+}
+inline long long Qpc() { LARGE_INTEGER value; QueryPerformanceCounter(&value); return value.QuadPart; }
+inline long long Frequency() { static const auto value = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return v.QuadPart; }(); return value; }
+inline double Milliseconds(long long ticks) { return ticks * 1000.0 / Frequency(); }
+inline std::string Timestamp() {
+    SYSTEMTIME time; GetLocalTime(&time);
+    char text[40]; sprintf_s(text, "%04u-%02u-%02uT%02u:%02u:%02u.%03u", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds);
+    return text;
+}
+inline std::string ReadFile(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("无法读取文件");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+inline void AtomicWrite(const fs::path& path, const std::string& content) {
+    fs::create_directories(path.parent_path());
+    auto temporary = path; temporary += L".part-" + std::to_wstring(GetCurrentProcessId());
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        output.write(content.data(), static_cast<std::streamsize>(content.size())); output.flush();
+        if (!output) throw std::runtime_error("写入文件失败");
+    }
+    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str()); throw std::runtime_error("替换文件失败，原文件已保留");
+    }
+}
+struct Logger {
+    fs::path root;
+    std::string operation = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64());
+    std::mutex mutex;
+    void Write(bool error, const std::string& message) noexcept {
+        try {
+            std::lock_guard lock(mutex);
+            fs::create_directories(root);
+            auto path = root / (error ? L"错误.log" : L"运行.log");
+            if (fs::exists(path) && fs::file_size(path) >= 1024 * 1024) {
+                auto previous = path; previous += L".1";
+                MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+            std::ofstream output(path, std::ios::binary | std::ios::app);
+            output << Timestamp() << " [" << operation << "] " << message << "\n";
+        } catch (...) {}
+    }
+};
+inline std::string Lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); }); return text;
+}
+inline std::string Trim(std::string text) {
+    auto start = text.find_first_not_of(" \t\r\n");
+    return start == std::string::npos ? "" : text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1);
+}
+inline unsigned Key(const std::string& text) {
+    auto key = Lower(text);
+    if (key.size() == 1) {
+        unsigned char c = key[0];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return std::toupper(c);
+        const std::string chars = ";=,-./`[\\]'";
+        const unsigned keys[] = {0xBA,0xBB,0xBC,0xBD,0xBE,0xBF,0xC0,0xDB,0xDC,0xDD,0xDE};
+        auto i = chars.find(c); return i == std::string::npos ? 0 : keys[i];
+    }
+    if (key.size() >= 2 && key[0] == 'f') {
+        try { size_t used; int n = std::stoi(key.substr(1), &used); if (used == key.size()-1 && n >= 1 && n <= 24) return VK_F1 + n - 1; } catch (...) {}
+    }
+    if (key.size() == 4 && key.substr(0,3) == "num" && isdigit(static_cast<unsigned char>(key[3]))) return VK_NUMPAD0 + key[3] - '0';
+    static const std::map<std::string,unsigned> values = {
+        {"space",VK_SPACE},{"enter",VK_RETURN},{"tab",VK_TAB},{"esc",VK_ESCAPE},{"escape",VK_ESCAPE},
+        {"backspace",VK_BACK},{"delete",VK_DELETE},{"insert",VK_INSERT},{"home",VK_HOME},{"end",VK_END},
+        {"pageup",VK_PRIOR},{"pagedown",VK_NEXT},{"up",VK_UP},{"down",VK_DOWN},{"left",VK_LEFT},{"right",VK_RIGHT},
+        {"ctrl",VK_CONTROL},{"control",VK_CONTROL},{"shift",VK_SHIFT},{"alt",VK_MENU},{"win",VK_LWIN},{"meta",VK_LWIN},
+        {"numadd",VK_ADD},{"numsubtract",VK_SUBTRACT},{"nummultiply",VK_MULTIPLY},{"numdivide",VK_DIVIDE},{"numdecimal",VK_DECIMAL}};
+    auto found = values.find(key); return found == values.end() ? 0 : found->second;
+}
+inline std::vector<unsigned> Keys(const std::string& text, bool distinct = true) {
+    std::vector<unsigned> result;
+    std::istringstream stream(text); std::string item;
+    while (std::getline(stream,item,'+')) {
+        auto key = Key(Trim(item));
+        if (key && (!distinct || std::find(result.begin(),result.end(),key) == result.end())) result.push_back(key);
+    }
+    return result;
+}
+struct Step { std::vector<unsigned> keys; int hold = 30, gap = 50; };
+struct Macro { int id = 0; bool enabled = true; std::string behavior, trigger; unsigned triggerKey = 0; std::vector<unsigned> modifiers; std::vector<Step> steps; };
+struct Profile { std::wstring program; std::vector<Macro> macros; };
+inline Profile ParseProfile(const Json& data) {
+    Profile result;
+    result.program = fs::path(Wide(data.value("program", std::string()))).filename().wstring();
+    if (!data.contains("macros")) return result;
+    if (!data["macros"].is_array() || data["macros"].size() > 1000) throw std::runtime_error("宏列表格式无效");
+    std::set<int> ids;
+    for (const auto& item : data["macros"]) {
+        Macro macro; macro.id = item.value("id", 0);
+        if (!ids.insert(macro.id).second) throw std::runtime_error("宏编号重复");
+        macro.enabled = item.value("enabled", true);
+        macro.behavior = item.value("behavior", std::string("once"));
+        if (macro.behavior != "once" && macro.behavior != "hold" && macro.behavior != "repeat" && macro.behavior != "latch") throw std::runtime_error("触发方式无效");
+        macro.trigger = item.value("trigger", std::string());
+        auto trigger = Keys(macro.trigger, false);
+        if (!trigger.empty()) { macro.triggerKey = trigger.back(); trigger.pop_back(); macro.modifiers = trigger; }
+        if (item.contains("steps")) {
+            if (!item["steps"].is_array() || item["steps"].size() > 10000) throw std::runtime_error("按键序列格式无效");
+            for (const auto& source : item["steps"]) macro.steps.push_back({Keys(source.value("key", std::string())), std::clamp(source.value("hold",30),1,60000), std::clamp(source.value("gap",50),0,60000)});
+        }
+        result.macros.push_back(std::move(macro));
+    }
+    return result;
+}
+inline bool ForegroundMatches(const std::wstring& program) {
+    if (program.empty()) return true;
+    DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
+    if (!process.value) return false;
+    wchar_t path[32768]; DWORD size = ARRAYSIZE(path);
+    return QueryFullProcessImageNameW(process,0,path,&size) && _wcsicmp(fs::path(path).filename().c_str(), program.c_str()) == 0;
+}
+}

@@ -1,3 +1,3 @@
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch_python.ps1" -Check
+"%~dp0.venv\Scripts\python.exe" -X utf8 "%~dp0scripts\launch_native.py" --check %*
 exit /b %ERRORLEVEL%

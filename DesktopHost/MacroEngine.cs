@@ -237,7 +237,7 @@ internal sealed class MacroEngine : IDisposable
 
         token.ThrowIfCancellationRequested();
         if (!ForegroundMatches(program)) return;
-        var keys = StepToVirtualKeys(steps[^1].Key);
+        var keys = StepToVirtualKeys(steps[steps.Count - 1].Key);
         if (keys.Length == 0) return;
         var pressedCount = 0;
         try
@@ -268,19 +268,19 @@ internal sealed class MacroEngine : IDisposable
         try
         {
             foreach (var key in keys) { SendKey(key, false); pressedCount++; }
-            timeline.Advance(Math.Clamp(step.Hold, 1, 60000), token);
+            timeline.Advance(RuntimeCompat.Clamp(step.Hold, 1, 60000), token);
         }
         finally
         {
             for (var keyIndex = pressedCount - 1; keyIndex >= 0; keyIndex--) SendKey(keys[keyIndex], true);
         }
-        if (includeGap) timeline.Advance(Math.Clamp(step.Gap, 0, 60000), token);
+        if (includeGap) timeline.Advance(RuntimeCompat.Clamp(step.Gap, 0, 60000), token);
     }
 
     private static uint[] StepToVirtualKeys(string? text) =>
         VirtualKeyCache.GetOrAdd(text ?? "", static value =>
             value
-            .Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries).Select(part => part.Trim()).Where(part => part.Length > 0).ToArray()
             .Select(KeyToVirtualKey)
             .Where(key => key != 0)
             .Distinct()
@@ -289,25 +289,25 @@ internal sealed class MacroEngine : IDisposable
     private static Trigger? ParseTrigger(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var parts = text.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var parts = text.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries).Select(part => part.Trim()).Where(part => part.Length > 0).ToArray();
         if (parts.Length == 0) return null;
-        var key = KeyToVirtualKey(parts[^1]);
+        var key = KeyToVirtualKey(parts[parts.Length - 1]);
         if (key == 0) return null;
-        var modifiers = parts[..^1].Select(KeyToVirtualKey).Where(value => value != 0).ToArray();
+        var modifiers = parts.Take(parts.Length - 1).Select(KeyToVirtualKey).Where(value => value != 0).ToArray();
         return new Trigger(key, modifiers);
     }
 
     internal static uint KeyToVirtualKey(string? key)
     {
         if (string.IsNullOrWhiteSpace(key)) return 0;
-        if (key.Length == 1)
+        if (key!.Length == 1)
         {
             var character = char.ToUpperInvariant(key[0]);
             if (character is >= 'A' and <= 'Z' or >= '0' and <= '9') return character;
             return character switch { ';' => 0xBA, '=' => 0xBB, ',' => 0xBC, '-' => 0xBD, '.' => 0xBE, '/' => 0xBF, '`' => 0xC0, '[' => 0xDB, '\\' => 0xDC, ']' => 0xDD, '\'' => 0xDE, _ => 0 };
         }
-        if (key.StartsWith('F') && int.TryParse(key[1..], out var function) && function is >= 1 and <= 24) return (uint)(0x70 + function - 1);
-        if (key.StartsWith("Num", StringComparison.OrdinalIgnoreCase) && int.TryParse(key[3..], out var num) && num is >= 0 and <= 9) return (uint)(0x60 + num);
+        if (key.StartsWith("F", StringComparison.Ordinal) && int.TryParse(key.Substring(1), out var function) && function is >= 1 and <= 24) return (uint)(0x70 + function - 1);
+        if (key.StartsWith("Num", StringComparison.OrdinalIgnoreCase) && int.TryParse(key.Substring(3), out var num) && num is >= 0 and <= 9) return (uint)(0x60 + num);
         return key.ToLowerInvariant() switch
         {
             "space" => 0x20, "enter" => 0x0D, "tab" => 0x09, "esc" or "escape" => 0x1B,
@@ -370,7 +370,7 @@ internal sealed class MacroEngine : IDisposable
         lock (stateLock) activeIds = profile.Macros.Where(macro => macro.Enabled).Select(macro => macro.Id).ToHashSet();
         foreach (var id in running.Keys)
         {
-            var parts = id.Split(':', 3);
+            var parts = id.Split(new[] { ':' }, 3);
             if (parts.Length > 1 && int.TryParse(parts[1], out var macroId) && !activeIds.Contains(macroId)) Stop(id);
         }
     }

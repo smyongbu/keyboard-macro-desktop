@@ -1,0 +1,22 @@
+{
+  "json": {
+    "version": "3.12.0",
+    "source": "https://github.com/nlohmann/json/tree/v3.12.0",
+    "license": "MIT",
+    "files": {
+      "json.hpp": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+      "LICENSE.MIT": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603"
+    }
+  },
+  "webview2": {
+    "version": "1.0.4191.47",
+    "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4191.47",
+    "files": {
+      "build/native/include/WebView2.h": "dff1e3181ec7ec203a34ef6efa966590e0ef0ba1a5c3fe3b69da6508c2f8a02e",
+      "build/native/x64/WebView2LoaderStatic.lib": "79723d3395c26f103275ef043062af41b87542c2668386ddc70cdca367720c2d",
+      "LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+      "NOTICE.txt": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+    },
+    "package_sha256": "f492bbf547d0da329553b6727435b677579b1e9f91cc9e4a1ad029366d5f23d0"
+  }
+}

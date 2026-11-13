@@ -1,4 +1,4 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch_python.ps1" %*
+"%~dp0.venv\Scripts\python.exe" -X utf8 "%~dp0scripts\launch_native.py" --diagnostics %*
 exit /b %ERRORLEVEL%

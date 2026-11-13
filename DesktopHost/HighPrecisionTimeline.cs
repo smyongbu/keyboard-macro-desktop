@@ -72,12 +72,13 @@ internal sealed class HighPrecisionTimeline : IDisposable
         while (Stopwatch.GetTimestamp() < target)
         {
             token.ThrowIfCancellationRequested();
-            spinner.SpinOnce(-1);
+            // Framework 的 SpinOnce 最终会 Sleep(1)，这里保持原来的不睡眠补时行为。
+            if (spinner.NextSpinWillYield) Thread.Yield(); else spinner.SpinOnce();
         }
     }
 
     private static long MillisecondsToTicks(int milliseconds) =>
-        (long)Math.Clamp(milliseconds, 0, 60000) * Frequency / 1000;
+        (long)RuntimeCompat.Clamp(milliseconds, 0, 60000) * Frequency / 1000;
 
     public void Dispose()
     {

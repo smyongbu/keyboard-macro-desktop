@@ -27,9 +27,14 @@ Windows 桌面按键宏工具：设置按键顺序、按住时间和间隔，用
 
 ## 启动
 
-- **便携版 1.1.0**：在 [Windows 便携版构建记录](https://github.com/smyongbu/keyboard-macro-desktop/actions/workflows/windows.yml) 中下载可用产物，完整解压后运行 EXE；无需安装 Python 或 .NET SDK，缺少 WebView2 时运行包内安装程序。
-- **源码运行**：准备 Python 3.11+、.NET 8 SDK 和 WebView2，按[开发说明](docs/开发与诊断.md#源码启动)配置项目环境后，双击 `启动按键助手.cmd`。
+当前 **1.2.2 C++ 版**使用原生 Windows 桌面程序承载原有网页界面，成品小于 1 MiB，不依赖 .NET、Python 或 Visual C++ 可再发行运行库。启动时自动检测 WebView2；缺少时提示并提供微软下载页，安装后可重新检测继续启动；目标平台为 Windows 10 1903及更新版本、Windows 11，x64。
 
-目前支持 Windows x64。游戏命中时的掉帧问题仍在排查，可用包内“启动性能检测.cmd”采集报告；详见[开发、诊断与验证记录](docs/开发与诊断.md)。
+- **C++ 单文件版 1.2.2**：双击上级 `编译程序\按键助手-1.2.2-win-x64-C++.exe`，只需复制这个文件。网页资源直接嵌入程序，不解压运行库；配置保存于 EXE 同目录的 `按键助手配置.json`，首次运行会复制旧配置且保留原文件，日志在 `%LOCALAPPDATA%\按键助手\logs`。WebView2 仍会建立自身的浏览缓存。旧版本成品及备份已按要求清理，当前交付目录保留最新 EXE 和用户配置。
+- **便携版 1.1.0**：在 [Windows 便携版构建记录](https://github.com/smyongbu/keyboard-macro-desktop/actions/workflows/windows.yml) 中下载可用产物，完整解压后运行 EXE；无需安装 Python 或 .NET SDK，缺少 WebView2 时运行包内安装程序。
+- **源码运行**：准备 MSVC C++ 工具链、Windows SDK、固定版本 WebView2 SDK 和项目 Python 环境（仅编译工具），双击 `启动按键助手.cmd`；`启动按键助手.cmd --check` 仅编译和检查，不打开窗口。详细配置和测试见 [C++ 开发说明](NativeHost/README.md)。
+
+目前支持 Windows x64。运行 EXE 时添加 `--performance` 或 `--diagnostics` 可采集原生性能报告；源码目录的两个中文诊断入口也已切换到 C++。Ctrl+Shift+F6/F7/F8 标记关闭宏、空打、命中，F9 结束；最长采集五分钟，报告位于日志目录的“性能检测”。游戏内效果和掉帧问题未在本次隔离测试中验证，不能据此认定已修复。
+
+已补充真实 Windows 发键验收：连发、组合键、松开停止、保持末键、总开关及紧急停止通过；三组节奏和独立计时器的实测结果见 [C++ 测试记录](NativeHost/README.md)。触发由测试驱动模拟，输出真实进入 Windows 输入队列；尚未进行实体键盘及游戏内完整操作验收。
 
 截图使用当前桌面 WebView2 界面和独立示例配置，宏总开关关闭。

@@ -1,13 +1,18 @@
 .top {
-  padding-right: 0;
+  min-height: 50px;
+  padding: 0 0 0 20px;
   user-select: none;
 }
 
 .top-right {
   display: flex;
   align-self: stretch;
-  align-items: center;
+  align-items: stretch;
   gap: 14px;
+}
+
+.top-right > .top-actions {
+  align-self: center;
 }
 
 .window-controls {
@@ -19,11 +24,14 @@
   display: grid;
   place-items: center;
   width: 46px;
+  flex: 0 0 46px;
   min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
+  color: #202b29;
+  transition: background-color .12s, color .12s;
 }
 
 .window-controls button:hover {
@@ -35,31 +43,28 @@
   color: #fff;
 }
 
-.window-minimize-icon {
-  width: 10px;
-  height: 1px;
-  background: currentColor;
+.window-controls button:active {
+  background: #dbe3dd;
 }
 
-.window-close-icon {
-  position: relative;
+.window-controls .window-close:active {
+  background: #a92317;
+  color: #fff;
+}
+
+.window-controls button:focus-visible {
+  outline-offset: -3px;
+}
+
+.window-controls svg {
+  display: block;
   width: 12px;
   height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  pointer-events: none;
 }
-
-.window-close-icon::before,
-.window-close-icon::after {
-  position: absolute;
-  top: 0;
-  left: 5.5px;
-  width: 1px;
-  height: 13px;
-  background: currentColor;
-  content: "";
-}
-
-.window-close-icon::before { transform: rotate(45deg); }
-.window-close-icon::after { transform: rotate(-45deg); }
 
 html.desktop-host,
 html.desktop-host body {
@@ -93,5 +98,5 @@ html.desktop-host .top { flex: none; }
 
 @media (max-width: 730px) {
   .top-right { gap: 4px; }
-  .window-controls button { width: 38px; }
+  .window-controls button { width: 38px; flex-basis: 38px; }
 }
