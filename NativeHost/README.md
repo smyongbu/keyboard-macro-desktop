@@ -34,7 +34,7 @@
 
 ## 开发构建
 
-Python 仅作为开发构建工具，不进入最终成品。项目 `.venv` 需 Python 3.11+。设置 `KEYBOARD_MACRO_MSVC_ROOT` 为包含 `VC\Tools\MSVC` 和 `Windows Kits\10` 的便携工具链根目录，未设置时尝试集合所在盘的 `X86\MSVC2022`。MSVC 和 Windows SDK 均选择已安装目录中的最新版本。
+Python 仅作为开发构建工具，不进入最终成品。项目 `.venv` 需 Python 3.11+。设置 `KEYBOARD_MACRO_MSVC_ROOT` 为包含 `VC\Tools\MSVC` 和 `Windows Kits\10` 的便携工具链根目录，未设置时尝试集合所在盘的 `X86\MSVC2022`。MSVC 和 Windows SDK 均选择已安装目录中的最新版本。便携工具链按源码所在盘定位，不依赖源码目录层级；适用于 GitHub 的浅层检出目录。
 
 WebView2 SDK 固定为 1.0.4191.47；默认读取用户 NuGet 缓存，可用 `KEYBOARD_MACRO_WEBVIEW_SDK` 覆盖 SDK 根目录。C++ 依赖文件哈希位于 `dependencies.json`，构建前逐项核验；校验不符拒绝编译。nlohmann/json 3.12.0 单头文件与 MIT 许可证在 `third_party`。WebView2 SDK 使用其自有许可；许可证和 NOTICE 与 JSON 许可证均嵌入 EXE，可通过 `--licenses` 输出。没有复制第三方应用的业务实现。
 

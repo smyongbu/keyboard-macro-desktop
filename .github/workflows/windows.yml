@@ -24,6 +24,7 @@ jobs:
       - name: 编译 C++ 单文件并验证
         run: |
           .venv/Scripts/python.exe -X utf8 scripts/build_native.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe -X utf8 scripts/verify_native.py
       - name: 保存成品与验证证据
         uses: actions/upload-artifact@v4

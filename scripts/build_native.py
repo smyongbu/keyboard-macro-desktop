@@ -10,7 +10,7 @@ def main():
     parser.add_argument('--check',action='store_true')
     args=parser.parse_args()
     candidates=[Path(os.environ['KEYBOARD_MACRO_MSVC_ROOT'])] if os.environ.get('KEYBOARD_MACRO_MSVC_ROOT') else []
-    candidates += [ROOT.parents[3]/'X86/MSVC2022']
+    candidates += [Path(ROOT.anchor)/'X86/MSVC2022']
     for variable in ['ProgramFiles','ProgramFiles(x86)']:
         if os.environ.get(variable):candidates+=list((Path(os.environ[variable])/'Microsoft Visual Studio').glob('*/*'))
     base=next((p for p in candidates if (p/'VC/Tools/MSVC').is_dir()),None)
