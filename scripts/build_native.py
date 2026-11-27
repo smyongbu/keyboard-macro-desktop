@@ -1,5 +1,6 @@
 """本地构建 C++ 单文件版；Python 仅作为开发工具，不进入成品。"""
 from pathlib import Path
+import tempfile
 import argparse, hashlib, json, os, subprocess, xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -33,11 +34,20 @@ def main():
     version=props.findtext('./PropertyGroup/Version')
     header=['#pragma once','struct Asset { const char* path; int id; const char* type; };','inline const Asset assets[]={']
     resources=['#include <windows.h>']
+    icon = (ROOT / 'assets/按键助手图标-v4.ico').as_posix()
+    resources.append(f'1 ICON "{icon}"')
+    disabled_icon = (ROOT / 'assets/按键助手托盘-宏关闭.ico').as_posix()
+    resources.append(f'2 ICON "{disabled_icon}"')
     licenses='nlohmann/json v3.12.0 (MIT)\n'+(ROOT/'NativeHost/third_party/nlohmann/LICENSE.MIT').read_text(encoding='utf-8')+'\nWebView2 SDK 1.0.4191.47\n'+(web/'LICENSE.txt').read_text(encoding='utf-8-sig')+'\n'+(web/'NOTICE.txt').read_text(encoding='utf-8-sig')
     (out/'licenses.txt').write_text(licenses,encoding='utf-8')
     resources.append(f'107 RCDATA "{(out/"licenses.txt").as_posix()}"')
     for i,name in enumerate(FILES,101):
         data=(ROOT/name).read_text(encoding='utf-8-sig')
+        if name=='index.html':
+            version_label = '<span id="app-version">开发网页</span>'
+            if data.count(version_label) != 1:
+                raise ValueError('设置中的版本号位置缺失或重复。')
+            data = data.replace(version_label, f'<span id="app-version">{version}</span>')
         if name=='app.js':
             token="demo = params.get('dev') === '1'"
             if data.count(token)!=1:raise ValueError('无法确认演示分支，拒绝构建。')
@@ -73,7 +83,8 @@ END''')
          'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib'])
     print(str(executable),executable.stat().st_size,hashlib.sha256(executable.read_bytes()).hexdigest(),flush=True)
     if args.check:
-        data=ROOT/'logs/native-build-check';data.mkdir(parents=True,exist_ok=True)
+        (ROOT/'logs').mkdir(exist_ok=True)
+        data=Path(tempfile.mkdtemp(prefix='native-build-check-',dir=ROOT/'logs'))
         subprocess.run([str(executable),'--check'],env={**env,'KEYBOARD_MACRO_DATA_ROOT':str(data)},check=True)
 
 if __name__=='__main__':main()

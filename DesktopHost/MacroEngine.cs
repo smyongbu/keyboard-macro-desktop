@@ -53,7 +53,7 @@ internal sealed class MacroEngine : IDisposable
         enabled = true;
         if (RuntimeDiagnostics.Active is { } diagnostic) Volatile.Write(ref diagnostic.Enabled, 1);
         HostLog.Info("全局宏引擎已启用；执行器使用旧游戏兼容按键事件、最低优先级线程和绝对时间轴");
-        StatusChanged?.Invoke("宏已启用；Ctrl+Shift+F12 可紧急关闭。");
+        StatusChanged?.Invoke("宏已启用。");
     }
 
     internal void Disable(string message = "宏已关闭。")
@@ -101,12 +101,6 @@ internal sealed class MacroEngine : IDisposable
         {
             firstDown = isDown && pressed.Add(data.VkCode);
             if (isUp) pressed.Remove(data.VkCode);
-        }
-
-        if (isDown && data.VkCode == 0x7B && ModifierPressed(0x11) && ModifierPressed(0x10))
-        {
-            _ = Task.Run(() => Disable("已通过 Ctrl+Shift+F12 紧急关闭宏。"));
-            return (IntPtr)1;
         }
 
         MacroProfile snapshot;

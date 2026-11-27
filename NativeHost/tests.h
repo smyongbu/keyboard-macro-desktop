@@ -42,7 +42,8 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         engine.Input(VK_CONTROL,true);engine.Input(VK_F8,true);for(int i=0;i<500&&size()<3;++i) Sleep(2);
         foreground=false;engine.Tick();wait(engine);Require(size()==4,"切换生效程序后没有释放");
         foreground=true;engine.Input(VK_F8,false);engine.Input(VK_F8,true);for(int i=0;i<500&&size()<5;++i) Sleep(2);
-        engine.Input(VK_SHIFT,true);engine.Input(VK_F12,true);Require(!engine.Enabled()&&size()==6,"紧急停止没有释放末键");
+        engine.Input(VK_SHIFT,true);Require(!engine.Input(VK_F12,true)&&engine.Enabled(),"旧紧急停止组合键仍被拦截");
+        engine.Disable();Require(!engine.Enabled()&&size()==6,"关闭宏没有释放末键");
     }
     events.clear();{
         Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
@@ -52,6 +53,33 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         Require(size()==8,"同时匹配的两条宏未完整执行");
         Require((events[0].first==0x41&&events[2].first==0x43&&events[4].first==0x44&&events[6].first==0x45)||
                 (events[0].first==0x44&&events[2].first==0x45&&events[4].first==0x41&&events[6].first==0x43),"两条宏的序列相互穿插");
+    }
+    {
+        std::atomic<long long> firstRelease{0}, nextPress{0};
+        int presses = 0;
+        Engine engine(logger,nullptr,true,[&](BYTE,BYTE,DWORD flags) {
+            if (flags & KEYEVENTF_KEYUP) {
+                if (presses == 1) firstRelease.store(Qpc());
+            } else if (++presses == 1) {
+                // 模拟一次长于连发周期的发键延迟。
+                Sleep(80);
+            } else if (presses == 2) {
+                nextPress.store(Qpc());
+            }
+        },[](const std::wstring&) { return true; });
+        Macro macro;
+        macro.id=1; macro.enabled=true; macro.behavior="repeat";
+        macro.steps={{{0x41},10,30}};
+        Profile profile;
+        profile.macros={macro};
+        engine.Apply(true,profile);
+        engine.Input(0x41,true);
+        for(int i=0;i<500&&!nextPress.load();++i) Sleep(2);
+        engine.Input(0x41,false);
+        wait(engine);
+        Require(nextPress.load()!=0,"延迟后未继续连发");
+        Require(Milliseconds(nextPress.load()-firstRelease.load())>=25,
+                "连发在调度延迟后吞掉了松开间隔");
     }
     Backend backend(directory/L"state",logger);int code=0;
     auto state=Json{{"profiles",Json::array({{{"id",1},{"name","兼容配置"},{"program",""},{"macros",Json::array()}}})},{"macroEnabled",false}};

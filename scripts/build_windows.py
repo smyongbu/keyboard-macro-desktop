@@ -163,7 +163,7 @@ def main():
                     '使用 Windows 自带 .NET Framework 4.8，附带 Python；无需安装 .NET 8 或开发 SDK。Windows 10 1903及更新版本、Windows 11 自带 Framework 4.8或更新版本，旧系统需先补装。若缺少 WebView2，运行“安装WebView2.exe”。\n'
                     '原有配置仍保存在 %LOCALAPPDATA%\\键盘宏\\配置.json，升级时保留。\n'
                     '性能检测：关闭助手后运行“启动性能检测.cmd”；按 Ctrl+Shift+F6/F7/F8 标记关闭宏、空打、命中，F9 结束。\n'
-                    '卡顿诊断：运行“启动卡顿诊断.cmd”；紧急关闭宏：Ctrl+Shift+F12。\n'
+                    '卡顿诊断：运行“启动卡顿诊断.cmd”。\n'
                     '运行／错误日志位于解压目录 logs。使用系统字体，第三方依赖许可证随包保留。\n'
                     '当前没有声称修复 DNF 命中掉帧；SteamOS/Wine 兼容性未验证。\n'
                     '卸载：退出软件后删除解压目录即可；用户配置不会自动删除。\n')

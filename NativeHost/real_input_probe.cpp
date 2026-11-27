@@ -123,8 +123,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         Require(received.size()==2&&received.back().up,"关闭总开关未释放按键");report["disable_release_ms"]=Milliseconds(received.back().ticks-stop);
         Clear("timer-cancel");engine.Apply(true,Make("once",60000,0,{VK_F15}));engine.Input(VK_F8,true);Pump(80);stop=Qpc();engine.Disable();Pump(100);
         Require(received.size()==2&&received.back().up,"长计时器取消后未释放按键");report["timer_cancel_ms"]=Milliseconds(received.back().ticks-stop);Require(report["timer_cancel_ms"].get<double>()<100,"长计时器不能及时取消");
-        Clear("emergency-stop");engine.Apply(true,Make("latch",30,50,{VK_F15}));engine.Input(VK_F8,true);Pump(80);stop=Qpc();engine.Input(VK_CONTROL,true);engine.Input(VK_SHIFT,true);engine.Input(VK_F12,true);Pump(100);
-        Require(!engine.Enabled()&&received.size()==2&&received.back().up,"紧急停止未释放按键");count=received.size();Pump(150);Require(count==received.size(),"紧急停止后仍有输出");report["emergency_release_ms"]=Milliseconds(received.back().ticks-stop);
         for(auto key:{VK_CONTROL,VK_SHIFT,VK_F13,VK_F14,VK_F15}) Require((GetAsyncKeyState(key)&0x8000)==0,"系统中仍有按键保持");
         report["injected_events_seen_by_real_hook"]=metrics.injected.load();Require(metrics.injected.load()>100,"全局键盘钩子未观察到真实输出");
         SetWindowTextW(receiver,L"按键助手：正在独立测量高精度计时器（不发键）");

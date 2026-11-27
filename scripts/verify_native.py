@@ -12,7 +12,7 @@ def main():
     state={'profiles':[{'id':1,'name':'C++兼容配置','program':'','macros':[]}],'selectedProfile':1,'selectedMacro':None,'showMacroNames':True,'macroEnabled':False}
     (data/'按键助手配置.json').write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
     env={**os.environ,'KEYBOARD_MACRO_DATA_ROOT':str(data)}
-    for mode in [['--check'],['--webview-dialog-check'],['--startup-check'],['--startup-check','--performance']]:
+    for mode in [['--check'],['--webview-dialog-check'],['--startup-check']]:
         result=subprocess.run([str(exe),*mode],cwd=alone,env=env,timeout=90)
         if result.returncode:raise RuntimeError(f'{mode} 失败：{result.returncode}，查看 {data}')
     receipt=json.loads((data/'启动验收.json').read_text(encoding='utf-8'))
@@ -21,8 +21,6 @@ def main():
     assert all(receipt.get(k) for k in ['title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','nativeFrame','resizeEdges','minimize'])
     assert json.loads((data/'按键助手配置.json').read_text(encoding='utf-8'))==state
     assert len(list(alone.iterdir()))==1
-    reports=list((data/'logs/性能检测').glob('*/报告.json'));assert reports
-    assert json.loads(reports[-1].read_text(encoding='utf-8'))['采样']
     import struct
     pe=exe.read_bytes();offset=struct.unpack_from('<I',pe,0x3c)[0]
     assert struct.unpack_from('<H',pe,offset+24)[0]==0x20b

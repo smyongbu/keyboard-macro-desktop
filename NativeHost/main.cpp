@@ -1,8 +1,8 @@
 #include "backend.h"
 #include "tests.h"
-#include "diagnostics.h"
 #include "webview_startup.h"
 #include <WebView2.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include "assets.h"
 using namespace km;
@@ -21,15 +21,216 @@ HWND window=nullptr;
 fs::path dataRoot;
 bool checking=false;
 bool selfTest=false;
-bool diagnosticMode=false;
 bool licensesMode=false;
 bool simulateFailure=false;
 bool dialogCheck=false;
-Metrics metrics;
-std::unique_ptr<Diagnostics> diagnostics;
-long long heartbeat=Qpc();
-int timerTicks=0;
 int exitCode=0;
+
+constexpr UINT trayIconId=1;
+constexpr UINT trayMessage=WM_APP+2;
+constexpr UINT closeChoiceMessage=WM_APP+3;
+constexpr int exitProgram=100;
+constexpr int hideToTray=101;
+constexpr int openMainWindow=102;
+constexpr int restoreClosePrompt=103;
+bool trayAvailable=false;
+bool trayUsesVersion4=false;
+bool macroStateReady=false;
+bool choosingClose=false;
+int rememberedCloseAction=0;
+const UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
+
+NOTIFYICONDATAW TrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW icon{};
+    icon.cbSize=sizeof(icon);
+    icon.hWnd=hwnd;
+    icon.uID=trayIconId;
+    icon.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;
+    icon.uCallbackMessage=trayMessage;
+    auto instance=reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd,GWLP_HINSTANCE));
+    const bool enabled=engine->Enabled();
+    icon.hIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(enabled?1:2),IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
+    wcscpy_s(icon.szTip,enabled?L"按键助手 · 宏已启用":L"按键助手 · 宏已关闭");
+    return icon;
+}
+
+void UpdateTrayIcon(HWND hwnd) {
+    if(!trayAvailable) return;
+    auto icon=TrayIcon(hwnd);
+    icon.uFlags=NIF_ICON|NIF_TIP|NIF_SHOWTIP;
+    if(!icon.hIcon||!Shell_NotifyIconW(NIM_MODIFY,&icon)) {
+        logger.Write(true,"无法更新系统托盘图标");
+    }
+}
+
+void AddTrayIcon(HWND hwnd) {
+    auto icon=TrayIcon(hwnd);
+    trayAvailable=icon.hIcon&&Shell_NotifyIconW(NIM_ADD,&icon);
+    if(!trayAvailable) {
+        logger.Write(true,"无法添加系统托盘图标");
+        return;
+    }
+    logger.Write(false,"已添加系统托盘图标");
+    icon.uVersion=NOTIFYICON_VERSION_4;
+    trayUsesVersion4=Shell_NotifyIconW(NIM_SETVERSION,&icon)!=FALSE;
+    if(!trayUsesVersion4) {
+        logger.Write(true,"无法设置系统托盘图标通知版本");
+    }
+}
+
+void RemoveTrayIcon(HWND hwnd) {
+    NOTIFYICONDATAW icon{};
+    icon.cbSize=sizeof(icon);
+    icon.hWnd=hwnd;
+    icon.uID=trayIconId;
+    if(Shell_NotifyIconW(NIM_DELETE,&icon)) logger.Write(false,"已移除系统托盘图标");
+}
+
+void RestoreMainWindow(HWND hwnd) {
+    ShowWindow(hwnd,IsIconic(hwnd)?SW_RESTORE:SW_SHOW);
+    SetForegroundWindow(hwnd);
+}
+
+void RestoreClosePrompt(HWND hwnd) {
+    try {
+        AtomicWrite(dataRoot/L"关闭方式.json",Json{{"action","ask"}}.dump());
+        rememberedCloseAction=0;
+    } catch(const std::exception& error) {
+        logger.Write(true,error.what());
+        MessageBoxW(hwnd,L"无法保存关闭提示设置，请重试。",L"按键助手",MB_OK|MB_ICONWARNING);
+    }
+}
+
+void ShowTrayMenu(HWND hwnd, POINT point) {
+    if(choosingClose) return;
+    auto menu=CreatePopupMenu();
+    if(!menu) return;
+    AppendMenuW(menu,MF_STRING,openMainWindow,L"打开主窗口");
+    AppendMenuW(menu,rememberedCloseAction?MF_STRING:MF_STRING|MF_GRAYED,restoreClosePrompt,L"恢复关闭提示");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,exitProgram,L"退出程序");
+    SetForegroundWindow(hwnd);
+    const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+        point.x,point.y,0,hwnd,nullptr);
+    DestroyMenu(menu);
+    PostMessageW(hwnd,WM_NULL,0,0);
+    if(command==openMainWindow) RestoreMainWindow(hwnd);
+    if(command==restoreClosePrompt) RestoreClosePrompt(hwnd);
+    if(command==exitProgram) PostMessageW(hwnd,WM_CLOSE,0,0);
+}
+
+void ApplyCloseAction(HWND hwnd, int action) {
+    if(action==exitProgram) PostMessageW(hwnd,WM_CLOSE,0,0);
+    if(action==hideToTray&&trayAvailable) ShowWindow(hwnd,SW_HIDE);
+}
+
+void ChooseCloseAction(HWND hwnd) {
+    if(choosingClose) return;
+    if(rememberedCloseAction==exitProgram||(rememberedCloseAction==hideToTray&&trayAvailable)) {
+        ApplyCloseAction(hwnd,rememberedCloseAction);
+        return;
+    }
+    const TASKDIALOG_BUTTON actions[]={{hideToTray,L"隐藏到托盘"},{exitProgram,L"退出程序"}};
+    const TASKDIALOG_BUTTON confirm[]={{IDOK,L"确定"},{IDCANCEL,L"取消"}};
+    TASKDIALOGCONFIG config{};
+    config.cbSize=sizeof(config);
+    config.hwndParent=hwnd;
+    config.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.pszWindowTitle=L"按键助手";
+    config.pszMainInstruction=L"关闭按键助手";
+    config.pszContent=trayAvailable?L"隐藏到托盘后，按键助手会继续运行。":L"系统托盘暂时不可用。";
+    config.pRadioButtons=trayAvailable?actions:actions+1;
+    config.cRadioButtons=trayAvailable?ARRAYSIZE(actions):1;
+    config.nDefaultRadioButton=trayAvailable?hideToTray:exitProgram;
+    config.pButtons=confirm;
+    config.cButtons=ARRAYSIZE(confirm);
+    config.nDefaultButton=IDCANCEL;
+    config.pszVerificationText=L"以后不再提示";
+    int choice=IDCANCEL, action=0;
+    BOOL remember=FALSE;
+    choosingClose=true;
+    const auto result=TaskDialogIndirect(&config,&choice,&action,&remember);
+    choosingClose=false;
+    if(FAILED(result)) {
+        logger.Write(true,"无法显示关闭选项");
+        return;
+    }
+    if(choice!=IDOK||(action==hideToTray&&!trayAvailable)) return;
+    if(remember) {
+        try {
+            AtomicWrite(dataRoot/L"关闭方式.json",Json{{"action",action==hideToTray?"tray":"exit"}}.dump());
+            rememberedCloseAction=action;
+        } catch(const std::exception& error) {
+            logger.Write(true,error.what());
+            MessageBoxW(hwnd,L"无法保存关闭方式，下次仍会提示。",L"按键助手",MB_OK|MB_ICONWARNING);
+        }
+    }
+    ApplyCloseAction(hwnd,action);
+}
+
+int toggleKey=8;
+int toggleHotkeyId=0;
+HHOOK f12Hook=nullptr;
+bool f12Down=false;
+
+LRESULT CALLBACK F12Shortcut(int code, WPARAM message, LPARAM data) {
+    if(code==HC_ACTION) {
+        const auto& key=*reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
+        if(key.vkCode==VK_F12 && !(key.flags & LLKHF_INJECTED)) {
+            if(message==WM_KEYUP || message==WM_SYSKEYUP) f12Down=false;
+            else if(!f12Down) {
+                f12Down=true;
+                if(!((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_SHIFT)|
+                      GetAsyncKeyState(VK_MENU)|GetAsyncKeyState(VK_LWIN)|
+                      GetAsyncKeyState(VK_RWIN)) & 0x8000))
+                    PostMessageW(window,WM_HOTKEY,toggleHotkeyId,0);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,message,data);
+}
+
+bool RegisterToggle(int id, int key) {
+    if(key!=12) return RegisterHotKey(window,id,MOD_NOREPEAT,VK_F1+key-1)!=FALSE;
+    f12Down=false;
+    f12Hook=SetWindowsHookExW(WH_KEYBOARD_LL,F12Shortcut,GetModuleHandleW(nullptr),0);
+    return f12Hook!=nullptr;
+}
+
+void UnregisterToggle(int id, int key) {
+    if(key!=12) UnregisterHotKey(window,id);
+    else if(f12Hook) {
+        UnhookWindowsHookEx(f12Hook);
+        f12Hook=nullptr;
+    }
+}
+
+void ReplyShortcut(bool saved, const std::string& error={}) {
+    if(browser) browser->PostWebMessageAsJson(Wide(Json{
+        {"type","shortcut-result"},{"key",toggleKey},{"saved",saved},{"error",error}
+    }.dump()).c_str());
+}
+
+void ChangeShortcut(int key) {
+    if(key<1 || key>12) { ReplyShortcut(false,"请选择 F1 到 F12。");return; }
+    if(key==toggleKey && toggleHotkeyId) { ReplyShortcut(true);return; }
+    const int nextId=toggleHotkeyId==100 ? 101 : 100;
+    if(!RegisterToggle(nextId,key)) {
+        ReplyShortcut(false,"该快捷键无法注册，可能已被其他程序占用。");return;
+    }
+    try {
+        AtomicWrite(dataRoot/L"宏快捷键.json",Json{{"key",key}}.dump());
+    } catch(const std::exception& error) {
+        UnregisterToggle(nextId,key);
+        logger.Write(true,error.what());
+        ReplyShortcut(false,"保存快捷键失败，仍使用原设置。");return;
+    }
+    if(toggleHotkeyId) UnregisterToggle(toggleHotkeyId,toggleKey);
+    toggleHotkeyId=nextId;
+    toggleKey=key;
+    ReplyShortcut(true);
+}
 
 void Fail(const std::string& message) {
     logger.Write(true,message);exitCode=1;
@@ -63,10 +264,25 @@ HRESULT Request(ICoreWebView2WebResourceRequestedEventArgs* args) {
     environment->CreateWebResourceResponse(stream.Get(),code,code==200?L"OK":L"Error",headers.c_str(),&response);
     return args->put_Response(response.Get());
 }
+void ToggleMacros() {
+    if(!browser||!macroStateReady) return;
+    try {
+        engine->SetEnabled(!engine->Enabled());
+        UpdateTrayIcon(window);
+        browser->PostWebMessageAsJson(Wide(Json{
+            {"type","macro-toggle-result"},{"enabled",engine->Enabled()}
+        }.dump()).c_str());
+    } catch(const std::exception& error) {
+        logger.Write(true,std::string("切换宏总开关失败：")+error.what());
+        browser->PostWebMessageAsJson(LR"({"type":"macro-status","enabled":false,"message":"无法启用宏，请查看错误日志。"})");
+    }
+}
+
 void Message(const std::wstring& text) {
-    if(text==L"close") { PostMessageW(window,WM_CLOSE,0,0);return; }
+    if(text==L"close") { PostMessageW(window,closeChoiceMessage,0,0);return; }
     if(text==L"minimize") { ShowWindow(window,SW_MINIMIZE);return; }
     if(text==L"drag") { ReleaseCapture();SendMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,0);return; }
+    const bool wasEnabled=engine->Enabled();
     try {
         auto message=Json::parse(Utf8(text));auto type=message.value("type",std::string());
         if(type=="startup-check-result"&&checking) {
@@ -78,8 +294,18 @@ void Message(const std::wstring& text) {
             passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("minimize",false);
             AtomicWrite(dataRoot/L"启动验收.json",message.dump(2));exitCode=passed?0:1;PostMessageW(window,WM_CLOSE,0,0);return;
         }
-        if(type=="macro-state") engine->Apply(!checking&&message.value("enabled",false),ParseProfile(message.value("profile",Json::object())));
-    } catch(const std::exception& error) { engine->Disable();logger.Write(true,std::string("应用宏配置失败：")+error.what()); }
+        if(type=="shortcut-get") { ReplyShortcut(false);return; }
+        if(type=="shortcut-set"&&!checking) { ChangeShortcut(message.value("key",0));return; }
+        if(type=="macro-state") {
+            engine->Apply(!checking&&message.value("enabled",false),ParseProfile(message.value("profile",Json::object())));
+            macroStateReady=true;
+        }
+    } catch(const std::exception& error) {
+        engine->Disable();
+        logger.Write(true,std::string("应用宏配置失败：")+error.what());
+        if(browser) browser->PostWebMessageAsJson(LR"({"type":"macro-status","enabled":false,"message":"无法启用宏，请查看错误日志。"})");
+    }
+    if(wasEnabled!=engine->Enabled()) UpdateTrayIcon(window);
 }
 void Ready() {
     EventRegistrationToken token{};
@@ -96,24 +322,48 @@ void Ready() {
     }).Get(),&token);
     RECT bounds;GetClientRect(window,&bounds);controller->put_Bounds(bounds);
     browser->Navigate((origin+L"/?desktop=1").c_str());
+    if(!checking) AddTrayIcon(window);
 }
 LRESULT CALLBACK Procedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) {
+    if(!checking&&browser&&taskbarCreated&&message==taskbarCreated) {
+        AddTrayIcon(hwnd);
+        return 0;
+    }
+    if(message==closeChoiceMessage) {
+        ChooseCloseAction(hwnd);
+        return 0;
+    }
+    if(!checking&&message==trayMessage) {
+        const auto event=LOWORD(lParam);
+        const bool activate=event==WM_LBUTTONUP||(trayUsesVersion4&&event==NIN_KEYSELECT);
+        if(activate) {
+            if(!choosingClose) ToggleMacros();
+        }
+        if(event==(trayUsesVersion4?WM_CONTEXTMENU:WM_RBUTTONUP)) {
+            POINT point{GET_X_LPARAM(wParam),GET_Y_LPARAM(wParam)};
+            if(event==WM_RBUTTONUP||(point.x==-1&&point.y==-1)) GetCursorPos(&point);
+            ShowTrayMenu(hwnd,point);
+        }
+        return 0;
+    }
     if(message==WM_NCCALCSIZE&&wParam) return 0;
     if(message==WM_NCHITTEST) { RECT rect;GetWindowRect(hwnd,&rect);int x=GET_X_LPARAM(lParam)-rect.left,y=GET_Y_LPARAM(lParam)-rect.top;bool l=x<8,r=x>=rect.right-rect.left-8,t=y<8,b=y>=rect.bottom-rect.top-8;return t&&l?HTTOPLEFT:t&&r?HTTOPRIGHT:b&&l?HTBOTTOMLEFT:b&&r?HTBOTTOMRIGHT:l?HTLEFT:r?HTRIGHT:t?HTTOP:b?HTBOTTOM:HTCLIENT; }
     if(message==WM_GETMINMAXINFO) { auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={760,560};return 0; }
     if(message==WM_SYSCOMMAND&&(wParam&0xfff0)==SC_MAXIMIZE) return 0;
     if(message==WM_SIZE&&controller) { RECT rect;GetClientRect(hwnd,&rect);controller->put_Bounds(rect);return 0; }
-    if(message==WM_APP+1) { engine->Disable();if(browser) browser->PostWebMessageAsJson(L"{\"type\":\"macro-status\",\"enabled\":false,\"message\":\"已紧急关闭宏。\"}");return 0; }
-    if(message==WM_TIMER) { engine->Tick();if(wParam==2) Fail("窗口启动验收超时");else if(diagnostics) { auto now=Qpc();metrics.uiDelay.Record(std::max(0.0,Milliseconds(now-heartbeat)-100));heartbeat=now;if(++timerTicks%10==0) try { diagnostics->Sample(); } catch(const std::exception& error) { logger.Write(true,error.what());diagnostics.reset(); } }return 0; }
-    if(message==WM_HOTKEY&&diagnostics) { if(wParam==9) diagnostics->Finish();else diagnostics->Mark(wParam==6?"关闭宏":wParam==7?"空打":"命中");return 0; }
+    if(message==WM_TIMER) { engine->Tick();if(wParam==2) Fail("窗口启动验收超时");return 0; }
+    if(message==WM_HOTKEY && toggleHotkeyId && wParam==static_cast<WPARAM>(toggleHotkeyId)) {
+        ToggleMacros();
+        return 0;
+    }
     if(message==WM_CLOSE) { engine->Disable();if(controller) controller->Close();browser.Reset();controller.Reset();DestroyWindow(hwnd);return 0; }
-    if(message==WM_DESTROY) { PostQuitMessage(exitCode);return 0; }
+    if(message==WM_DESTROY) { if(!checking) RemoveTrayIcon(hwnd);if(toggleHotkeyId) UnregisterToggle(toggleHotkeyId,toggleKey);PostQuitMessage(exitCode);return 0; }
     return DefWindowProcW(hwnd,message,wParam,lParam);
 }
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
     int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    for(int i=1;i<argc;++i) { if(std::wstring(argv[i])==L"--startup-check") checking=true;if(std::wstring(argv[i])==L"--check") selfTest=true;if(std::wstring(argv[i])==L"--licenses") licensesMode=true;if(std::wstring(argv[i])==L"--simulate-failure") simulateFailure=true;if(std::wstring(argv[i])==L"--diagnostics"||std::wstring(argv[i])==L"--performance") diagnosticMode=true; }
+    for(int i=1;i<argc;++i) { if(std::wstring(argv[i])==L"--startup-check") checking=true;if(std::wstring(argv[i])==L"--check") selfTest=true;if(std::wstring(argv[i])==L"--licenses") licensesMode=true;if(std::wstring(argv[i])==L"--simulate-failure") simulateFailure=true; }
     for(int i=1;i<argc;++i) if(std::wstring(argv[i])==L"--webview-dialog-check") { dialogCheck=true;checking=true; }
     LocalFree(argv);
     try {
@@ -131,14 +381,30 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         if(!checking&&GetLastError()==ERROR_ALREADY_EXISTS) { auto existing=FindWindowW(L"KeyboardMacroNative",nullptr);if(existing) { ShowWindow(existing,SW_RESTORE);SetForegroundWindow(existing); }return 0; }
         if(!EnsureWebView(logger)) { CoUninitialize();return 0; }
         if(override.empty()&&MigrateConfig(dataRoot,LocalData()/L"键盘宏"/L"配置.json")) logger.Write(false,"旧配置已复制到程序同目录，原文件保留");
-        backend=std::make_unique<Backend>(dataRoot,logger);engine=std::make_unique<Engine>(logger,diagnosticMode?&metrics:nullptr);
-        if(diagnosticMode) diagnostics=std::make_unique<Diagnostics>(logger.root,logger,metrics);
+        backend=std::make_unique<Backend>(dataRoot,logger);engine=std::make_unique<Engine>(logger);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=Procedure;cls.lpszClassName=L"KeyboardMacroNative";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassW(&cls);
+        WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=Procedure;cls.lpszClassName=L"KeyboardMacroNative";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&cls);
         window=CreateWindowExW(0,cls.lpszClassName,L"按键助手",WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_SYSMENU,(GetSystemMetrics(SM_CXSCREEN)-1430)/2,(GetSystemMetrics(SM_CYSCREEN)-860)/2,1430,860,nullptr,nullptr,instance,nullptr);
         if(!window) throw std::runtime_error("创建窗口失败");
-        engine->OnEmergency([] { PostMessageW(window,WM_APP+1,0,0); });
-        if(diagnosticMode) for(int key=6;key<=9;++key) if(!RegisterHotKey(window,key,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,VK_F6+key-6)) logger.Write(true,"性能标记快捷键被其他程序占用");
+        if(!checking) {
+            try {
+                std::ifstream closeSettings(dataRoot/L"关闭方式.json");
+                if(closeSettings) {
+                    const auto action=Json::parse(closeSettings).value("action","");
+                    if(action=="tray") rememberedCloseAction=hideToTray;
+                    if(action=="exit") rememberedCloseAction=exitProgram;
+                }
+            } catch(const std::exception& error) { logger.Write(true,error.what()); }
+            try {
+                std::ifstream settings(dataRoot/L"宏快捷键.json");
+                if(settings) {
+                    const int key=Json::parse(settings).value("key",8);
+                    if(key>=1 && key<=12) toggleKey=key;
+                }
+            } catch(const std::exception& error) { logger.Write(true,error.what()); }
+            if(RegisterToggle(100,toggleKey)) toggleHotkeyId=100;
+            else logger.Write(true,"宏总开关快捷键注册失败，可能已被占用");
+        }
         SetTimer(window,1,100,nullptr);if(checking) SetTimer(window,2,45000,nullptr);
         ShowWindow(window,SW_SHOW);
         auto webData=override.empty()?LocalData()/L"键盘宏"/L"WebView2":dataRoot/L"WebView2";
@@ -148,6 +414,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         }).Get());
         if(FAILED(result)) Fail("缺少 WebView2 运行环境。");
         MSG message;while(GetMessageW(&message,nullptr,0,0)>0) { TranslateMessage(&message);DispatchMessageW(&message); }
-        engine.reset();diagnostics.reset();environment.Reset();CoUninitialize();logger.Write(false,"C++ 主程序正常退出");return exitCode;
+        engine.reset();environment.Reset();CoUninitialize();logger.Write(false,"C++ 主程序正常退出");return exitCode;
     } catch(const std::exception& error) { Fail(error.what());return 1; }
 }

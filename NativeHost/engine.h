@@ -69,7 +69,6 @@ private:
     Metrics* metrics;
     static inline Engine* current = nullptr;
     std::function<void(bool,const std::string&)> status;
-    std::function<void()> emergency;
 
     static LRESULT CALLBACK Hook(int code, WPARAM message, LPARAM param) noexcept {
         if (!current || code < 0) return CallNextHookEx(nullptr,code,message,param);
@@ -106,17 +105,21 @@ private:
         emit(static_cast<BYTE>(key),static_cast<BYTE>(scan),flags);
         if (metrics) metrics->send.Record(Milliseconds(Qpc()-started));
     }
-    void StepRun(const Step& step, Job& job, Timeline& timeline, bool gap) {
+    void StepRun(const Step& step, Job& job, Timeline& timeline, bool gap, bool preserveIntervals = false) {
         if (Stopped(job)) throw Cancelled{};
         if (step.keys.empty()) return;
         size_t count = 0;
         auto release = [&] { while (count) Send(step.keys[--count],true); };
         try {
             for (auto key : step.keys) { Send(key,false); ++count; }
+            if (preserveIntervals) timeline.Reset();
             timeline.Advance(step.hold,job.cancellation,metrics);
         } catch (...) { release(); throw; }
         release();
-        if (gap) timeline.Advance(step.gap,job.cancellation,metrics);
+        if (gap) {
+            if (preserveIntervals) timeline.Reset();
+            timeline.Advance(step.gap,job.cancellation,metrics);
+        }
     }
     void Serialized(Job& job, Timeline& timeline, const std::function<void()>& action) {
         auto started = metrics ? Qpc() : 0;
@@ -132,7 +135,11 @@ private:
     }
     void Run(const Macro& macro, Job& job, Timeline& timeline) {
         if (macro.steps.empty()) return;
-        if (macro.behavior == "hold" || macro.behavior == "repeat") {
+        if (macro.behavior == "repeat") {
+            while (!Stopped(job) && foreground(job.program)) {
+                Serialized(job,timeline,[&] { StepRun(macro.steps.front(),job,timeline,true,true); });
+            }
+        } else if (macro.behavior == "hold") {
             while (!Stopped(job) && foreground(job.program)) Serialized(job,timeline,[&] { Once(macro.steps,job,timeline,true); });
         } else if (macro.behavior == "latch") {
             Serialized(job,timeline,[&] {
@@ -178,7 +185,6 @@ public:
     }
     ~Engine() { Disable(); }
     void OnStatus(std::function<void(bool,const std::string&)> callback) { status=std::move(callback); }
-    void OnEmergency(std::function<void()> callback) { emergency=std::move(callback); }
     void Apply(bool active, Profile next) {
         bool changed = _wcsicmp(profile.program.c_str(),next.program.c_str()) != 0;
         profile=std::move(next);
@@ -187,6 +193,9 @@ public:
             auto found=std::find_if(profile.macros.begin(),profile.macros.end(),[&](const Macro& m) { return m.id==job->macroId && m.enabled; });
             if(found==profile.macros.end()) SetEvent(job->cancellation);
         }
+        SetEnabled(active);
+    }
+    void SetEnabled(bool active) {
         if(active==enabled) return;
         if(!active) { Disable(); return; }
         if(!test) {
@@ -197,7 +206,7 @@ public:
         }
         enabled=true; if(metrics) metrics->enabled=1;
         logger.Write(false,"全局宏引擎已启用；C++、keybd_event、最低优先级线程和绝对时间轴");
-        if(status) status(true,"宏已启用；Ctrl+Shift+F12 可紧急关闭。");
+        if(status) status(true,"宏已启用。");
     }
     void CancelAll() {
         for(auto& [id,job]:jobs) SetEvent(job->cancellation);
@@ -221,10 +230,6 @@ public:
         if(!enabled || injected) return false;
         bool first=down && pressed.insert(key).second;
         if(!down) pressed.erase(key);
-        if(down && key==VK_F12 && Modifier(VK_CONTROL) && Modifier(VK_SHIFT)) {
-            if(emergency) emergency(); else Disable();
-            return true;
-        }
         bool matches=foreground(profile.program), handled=false;
         for(const auto& macro:profile.macros) {
             if(!macro.enabled) continue;

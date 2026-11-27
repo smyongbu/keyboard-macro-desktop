@@ -396,17 +396,27 @@ textarea::placeholder {
   position: relative;
 }
 
-#profile {
+.profile-current {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
   margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   background: #fff;
-  text-align: left;
 }
-
+#profile {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+}
+#profile-label { display: block; }
+#profile-toggle {
+  flex: 0 0 32px;
+  padding: 6px;
+  border: 0;
+  background: transparent;
+}
 #profile-label {
   min-width: 0;
   overflow: hidden;
@@ -426,7 +436,7 @@ textarea::placeholder {
   stroke-linejoin: round;
 }
 
-#profile[aria-expanded="true"] .profile-chevron {
+#profile-toggle[aria-expanded="true"] .profile-chevron {
   transform: rotate(90deg);
 }
 
@@ -480,23 +490,18 @@ textarea::placeholder {
   font-weight: 500;
 }
 
-.profile-title-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.profile-title-actions .text {
-  min-height: 26px;
-  padding: 3px 5px;
-  font-size: 11px;
+.profile-menu-actions {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
 }
 
 .profile-add {
-  margin-top: 4px;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 5px 5px;
   color: var(--green);
+}
+
+.profile-menu-actions .danger {
+  color: #b42318;
 }
 
 .profile-menu-editor {
@@ -767,29 +772,17 @@ textarea::placeholder {
 
 }
 
+.section-head.macro-heading {
+  padding-inline: var(--sidebar-text-inset) 0;
+}
+
 .macro-add-heading {
-  min-height: 30px;
-  margin: -6px 0;
-  padding: 6px 0;
-  border: 0;
-  background: transparent;
+  min-height: 32px;
+  margin-block: -5px;
+  padding: 4px 8px;
   color: var(--green);
   font-size: 14px;
   font-weight: 500;
-  text-align: left;
-}
-
-.macro-add-heading:hover:not(:disabled),
-.macro-add-heading:active:not(:disabled) {
-  background: transparent;
-}
-
-.macro-add-heading:hover:not(:disabled) {
-  color: #115f45;
-}
-
-.macro-add-heading:active:not(:disabled) {
-  color: #0c4f39;
 }
 
 #macro-list {
@@ -814,4 +807,124 @@ textarea::placeholder {
 #macro-list:hover::-webkit-scrollbar-thumb,
 #macro-list:focus-within::-webkit-scrollbar-thumb {
   background: rgb(98 113 105 / 42%);
+}
+
+.profile-option-row { display: flex; align-items: center; border-radius: 5px; }
+.profile-option-row .profile-option { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-option-row:has([aria-checked="true"]), .profile-option-row:hover { background: var(--soft); }
+.profile-remove { flex: 0 0 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: #b42318; opacity: 0; pointer-events: none; }
+.profile-option-row:hover .profile-remove { opacity: 1; pointer-events: auto; }
+.profile-remove:hover { background: #fee4e2; }
+
+.top > .profile-picker { flex: 0 1 190px; min-width: 140px; }
+.top .profile-current, .top .profile-inline-rename { margin-top: 0; }
+.top .brand { flex-shrink: 0; }
+.top .profile-menu { min-width: 190px; z-index: 30; }
+.top #profile { margin-top: 0; }
+aside > .aside-label:first-child { margin-top: 0; }
+@media (max-width: 730px) {
+ .top { gap: 8px; }
+ .top > .profile-picker { flex-basis: 150px; min-width: 100px; }
+}
+
+.top > .top-actions { flex-shrink: 0; gap: 16px; }
+.top > .top-right { margin-left: auto; }
+
+aside { --sidebar-text-inset: 7px; }
+
+.program-scope-row { padding-inline-start: var(--sidebar-text-inset); display: flex; align-items: center; gap: 6px; min-width: 0; }
+.program-scope-row > .aside-label { flex: 0 0 auto; margin: 0; padding: 0; white-space: nowrap; font-size: 12px; }
+.program-scope-row > .profile-program { flex: 1; width: 0; min-width: 0; margin: 0; padding-inline: 6px; }
+
+/* 列表高度受限时滚动，不压缩含多行按键的条目。 */
+#macro-list > .macro-item { flex-shrink: 0; }
+.macro-item .macro-select { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+
+/* 列表填满侧栏剩余高度；内容只在列表内滚动。 */
+@media (min-width: 501px) {
+ aside { display: grid; grid-template-rows: auto auto minmax(0, 1fr); contain: size; min-height: 0; padding: 18px 8px 8px; }
+ #macro-list { max-height: none; min-height: 0; height: 100%; overflow-y: auto; }
+}
+#macro-list .macro-item { gap: 4px; padding-inline: calc(var(--sidebar-text-inset) - 4px); }
+#macro-list .macro-trigger { flex: 0 0 auto; max-width: 54px; padding-inline: 2px; }
+#macro-list .macro-item .label { flex: 1; min-width: 0; }
+#macro-list .macro-name-input, #macro-list .macro-select { padding-left: 3px; padding-right: 3px; }
+
+#shortcut-dialog {
+  width: 29rem;
+  max-width: calc(100% - 2rem);
+  padding: clamp(1rem, 5vw, 1.75rem);
+}
+
+#settings-title {
+  margin-bottom: 1.25rem;
+  font-size: 1.4rem;
+  font-weight: 650;
+}
+
+.settings-row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8faf8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  padding: .95rem 1rem;
+}
+
+.settings-copy {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+#shortcut-dialog .settings-timing-row {
+  margin-top: .75rem;
+}
+
+#shortcut-dialog .settings-timing-row > label {
+  margin: 0;
+}
+
+#shortcut-dialog .settings-timing-row input {
+  display: block;
+  width: 4.75rem;
+  margin-top: .25rem;
+}
+
+#shortcut-dialog .settings-copy label {
+  margin: 0;
+  font-size: inherit;
+}
+
+#shortcut-dialog .settings-copy .hint {
+  margin: .25rem 0 0;
+  font-weight: 400;
+}
+
+#shortcut-key {
+  min-width: 5.25rem;
+}
+
+#shortcut-dialog .settings-tray-hint {
+  margin: .75rem 0 0;
+}
+
+#shortcut-dialog .dialog-actions {
+  align-items: center;
+  margin-top: 1.25rem;
+}
+
+#shortcut-dialog #settings-version {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#shortcut-dialog .dialog-actions button {
+  min-width: 4.75rem;
 }
