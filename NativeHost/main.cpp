@@ -29,6 +29,7 @@ int exitCode=0;
 constexpr UINT trayIconId=1;
 constexpr UINT trayMessage=WM_APP+2;
 constexpr UINT closeChoiceMessage=WM_APP+3;
+constexpr UINT queuedTriggerMessage=WM_APP+4;
 constexpr int exitProgram=100;
 constexpr int hideToTray=101;
 constexpr int openMainWindow=102;
@@ -208,7 +209,7 @@ void UnregisterToggle(int id, int key) {
 
 void ReplyShortcut(bool saved, const std::string& error={}) {
     if(browser) browser->PostWebMessageAsJson(Wide(Json{
-        {"type","shortcut-result"},{"key",toggleKey},{"saved",saved},{"error",error}
+        {"type","shortcut-result"},{"key",toggleKey},{"saved",saved},{"error",error},{"triggerDispatchSupported",true}
     }.dump()).c_str());
 }
 
@@ -290,14 +291,24 @@ void Message(const std::wstring& text) {
             message["nativeFrame"]=outer.right-outer.left==inner.right&&outer.bottom-outer.top==inner.bottom;
             message["resizeEdges"]=SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(outer.left+1,outer.top+1))==HTTOPLEFT&&SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(outer.right-2,outer.bottom-2))==HTBOTTOMRIGHT;
             ShowWindow(window,SW_MINIMIZE);message["minimize"]=IsIconic(window)!=FALSE;ShowWindow(window,SW_RESTORE);
-            bool passed=true;for(const char* key:{"title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows"}) passed=passed&&message.value(key,false);
+            bool passed=true;for(const char* key:{"title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows","inputMethodSettings","triggerDispatchSettings","playbackVerified"}) passed=passed&&message.value(key,false);
             passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("minimize",false);
             AtomicWrite(dataRoot/L"启动验收.json",message.dump(2));exitCode=passed?0:1;PostMessageW(window,WM_CLOSE,0,0);return;
         }
         if(type=="shortcut-get") { ReplyShortcut(false);return; }
-        if(type=="shortcut-set"&&!checking) { ChangeShortcut(message.value("key",0));return; }
+        if(type=="shortcut-set") {
+            const auto key=message.value("key",0);
+            if(checking) ReplyShortcut(key==toggleKey);
+            else ChangeShortcut(key);
+            return;
+        }
         if(type=="macro-state") {
-            engine->Apply(!checking&&message.value("enabled",false),ParseProfile(message.value("profile",Json::object())));
+            const auto methodName = message.value("inputMethod",std::string{});
+            auto method = InputMethod::KeybdEvent;
+            if (methodName == "sendInput") method = InputMethod::SendInput;
+            if (message.at("profile").value("playbackMode",std::string{}) == "quickInput") method = InputMethod::QuickInput;
+            engine->Apply(!checking&&message.value("enabled",false),ParseProfile(message.value("profile",Json::object())),method,
+                message.value("triggerDispatch",std::string{})=="queued" ? TriggerDispatch::Queued : TriggerDispatch::Immediate);
             macroStateReady=true;
         }
     } catch(const std::exception& error) {
@@ -318,7 +329,89 @@ void Ready() {
     engine->OnStatus([](bool enabled,const std::string& message) { if(browser) browser->PostWebMessageAsJson(Wide(Json{{"type","macro-status"},{"enabled",enabled},{"message",message}}.dump()).c_str()); });
     if(checking) browser->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
         BOOL success=FALSE;args->get_IsSuccess(&success);if(!success) { Fail("网页导航失败");return S_OK; }
-        browser->ExecuteScript(LR"JS((async()=>{try{await document.fonts.ready;for(let i=0;i<100&&document.getElementById('enable-macros').disabled;i++)await new Promise(r=>setTimeout(r,50));const state=(await(await fetch('/api/state')).json()).state;const save=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)});const windows=await(await fetch('/api/windows')).json();window.chrome.webview.postMessage(JSON.stringify({type:'startup-check-result',title:document.title==='按键助手',fonts:document.fonts.size===0,controls:!document.getElementById('enable-macros').disabled,macroDisabled:state.macroEnabled===false,demoDisabled:!location.search.includes('dev='),apiSave:save.ok,apiWindows:Array.isArray(windows.windows)}));}catch(e){window.chrome.webview.postMessage(JSON.stringify({type:'startup-check-result',error:String(e)}));}})())JS",nullptr);return S_OK;
+        browser->ExecuteScript(LR"JS((async()=>{
+            const byId=id=>document.getElementById(id);
+            const until=async condition=>{
+                for(let i=0;i<100&&!condition();i++)await new Promise(r=>setTimeout(r,50));
+                if(!condition())throw Error('等待设置界面响应超时');
+            };
+            const readState=async()=> (await (await fetch('/api/state')).json()).state;
+            const writeState=state=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state)});
+            const report=fields=>window.chrome.webview.postMessage(JSON.stringify({type:'startup-check-result',...fields}));
+            try {
+                await document.fonts.ready;
+                await until(()=>!byId('enable-macros').disabled);
+                const state=await readState();
+                const dialog=byId('shortcut-dialog'),method=byId('input-method'),save=byId('shortcut-save');
+                byId('shortcut-settings').click();
+                await until(()=>!save.disabled);
+                const dispatch=byId('trigger-dispatch');
+                const initialDispatch=state.triggerDispatch==='queued'?'queued':'immediate';
+                const otherDispatch=initialDispatch==='queued'?'immediate':'queued';
+                const dispatchVisible=!byId('trigger-dispatch-row').hidden && dispatch.value===initialDispatch && dispatch.options.length===2;
+                const activeProfile=state.profiles.find(item=>item.id===state.selectedProfile)||state.profiles[0];
+                const initialMethod=normalizedInputMethod(activeProfile.inputMethod??state.inputMethod);
+                const otherMethod=initialMethod==='sendInput'?'keybd_event':'sendInput';
+                const inputIsGlobal=dialog.contains(method);
+                dispatch.value=otherDispatch;
+                save.click();
+                await until(()=>!dialog.open);
+                const saved=await readState();
+                byId('shortcut-settings').click();
+                await until(()=>!save.disabled);
+                const dispatchReopened=dispatch.value===otherDispatch;
+                dispatch.value=initialDispatch;
+                byId('shortcut-cancel').click();
+                const afterCancel=await readState();
+                byId('profile-program').click();
+                byId('program-other-settings').click();
+                const initialOk=!inputIsGlobal && method.value===initialMethod && Array.from(method.options,o=>o.value).join(',')==='keybd_event,sendInput,quickInput';
+                method.value=otherMethod;
+                method.dispatchEvent(new Event('change'));
+                let profileSaved=false;
+                for(let i=0;i<40&&!profileSaved;i++){
+                    await new Promise(r=>setTimeout(r,50));
+                    const profiles=(await readState()).profiles;
+                    profileSaved=profiles.find(item=>item.id===activeProfile.id)?.inputMethod===otherMethod
+                        && state.profiles.filter(item=>item.id!==activeProfile.id).every(item=>{
+                            const expected=normalizedInputMethod(item.inputMethod??state.inputMethod);
+                            return profiles.find(saved=>saved.id===item.id)?.inputMethod===expected;
+                        });
+                }
+                const otherHint=byId('playback-hint').textContent;
+                method.value='quickInput';
+                method.dispatchEvent(new Event('change'));
+                await until(()=>byId('playback-hint').textContent.includes('键盘回收'));
+                const quickHint=byId('playback-hint').textContent;
+                await new Promise(r=>setTimeout(r,300));
+                const updated=(await readState()).profiles.find(p=>p.id===activeProfile.id);
+                byId('program-settings-dialog').close();
+                byId('program-other-settings').click();
+                const quickSelected=method.value==='quickInput' && method.selectedOptions[0].textContent==='键盘回收';
+                byId('program-settings-dialog').close();
+                byId('program-dialog').close();
+                byId('add-macro').click();
+                const editorRemoved=!Array.from(document.querySelectorAll('#sequence-keys button')).some(b=>b.textContent==='编辑键盘动作');
+                await new Promise(r=>setTimeout(r,300));
+                byId('profile-program').click();
+                byId('program-other-settings').click();
+                method.value=initialMethod;
+                method.dispatchEvent(new Event('change'));
+                await new Promise(r=>setTimeout(r,300));
+                const standard=(await readState()).profiles.find(p=>p.id===activeProfile.id);
+                const distinctHints=new Set([otherHint,quickHint,byId('playback-hint').textContent]).size===3;
+                const playbackVerified=quickSelected && distinctHints && editorRemoved &&
+                    updated.playbackMode==='quickInput' && updated.inputMethod===otherMethod &&
+                    standard.playbackMode==='standard' && standard.inputMethod===initialMethod;
+                const restored=await writeState(state);
+                const windows=await(await fetch('/api/windows')).json();
+                report({title:document.title==='按键助手',fonts:document.fonts.size===0,controls:!byId('enable-macros').disabled,
+                    macroDisabled:state.macroEnabled===false,demoDisabled:!location.search.includes('dev='),
+                    apiSave:restored.ok,apiWindows:Array.isArray(windows.windows),
+                    inputMethodSettings:initialOk&&profileSaved,playbackVerified,
+                    triggerDispatchSettings:dispatchVisible&&dispatchReopened&&saved.triggerDispatch===otherDispatch&&afterCancel.triggerDispatch===otherDispatch});
+            } catch(e) { report({error:String(e)}); }
+        })())JS",nullptr);return S_OK;
     }).Get(),&token);
     RECT bounds;GetClientRect(window,&bounds);controller->put_Bounds(bounds);
     browser->Navigate((origin+L"/?desktop=1").c_str());
@@ -351,6 +444,7 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) {
     if(message==WM_GETMINMAXINFO) { auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={760,560};return 0; }
     if(message==WM_SYSCOMMAND&&(wParam&0xfff0)==SC_MAXIMIZE) return 0;
     if(message==WM_SIZE&&controller) { RECT rect;GetClientRect(hwnd,&rect);controller->put_Bounds(rect);return 0; }
+    if(message==queuedTriggerMessage) { engine->DrainTriggers();return 0; }
     if(message==WM_TIMER) { engine->Tick();if(wParam==2) Fail("窗口启动验收超时");return 0; }
     if(message==WM_HOTKEY && toggleHotkeyId && wParam==static_cast<WPARAM>(toggleHotkeyId)) {
         ToggleMacros();
@@ -386,6 +480,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=Procedure;cls.lpszClassName=L"KeyboardMacroNative";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&cls);
         window=CreateWindowExW(0,cls.lpszClassName,L"按键助手",WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_SYSMENU,(GetSystemMetrics(SM_CXSCREEN)-1430)/2,(GetSystemMetrics(SM_CYSCREEN)-860)/2,1430,860,nullptr,nullptr,instance,nullptr);
         if(!window) throw std::runtime_error("创建窗口失败");
+        engine->OnQueuedTrigger([] { return PostMessageW(window,queuedTriggerMessage,0,0)!=FALSE; });
         if(!checking) {
             try {
                 std::ifstream closeSettings(dataRoot/L"关闭方式.json");

@@ -1,5 +1,9 @@
 #pragma once
 #include "common.h"
+#include "third_party/quickinput/keyboard.h"
+#include <deque>
+#include <exception>
+#include <optional>
 
 namespace km {
 struct Metric {
@@ -18,6 +22,8 @@ struct Metrics {
     std::atomic<long long> physical{0}, injected{0};
 };
 struct Cancelled {};
+enum class InputMethod { KeybdEvent, SendInput, QuickInput };
+enum class TriggerDispatch { Immediate, Queued };
 struct Timeline {
     Handle timer;
     long long deadline = Qpc();
@@ -52,18 +58,27 @@ public:
     using Foreground = std::function<bool(const std::wstring&)>;
     struct Job {
         std::string id; int macroId; std::wstring program;
+        InputMethod inputMethod = InputMethod::KeybdEvent;
         Handle cancellation{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         std::thread thread; std::atomic<bool> done{false};
         ~Job() { if (thread.joinable()) thread.join(); }
     };
 private:
+    struct TriggerCommand {
+        std::string id;
+        std::optional<Macro> macro;
+    };
     Profile profile;
+    TriggerDispatch triggerDispatch = TriggerDispatch::Immediate;
+    std::deque<TriggerCommand> pendingTriggers;
+    std::function<bool()> wakeTriggers;
     std::set<unsigned> pressed;
     std::map<std::string,std::shared_ptr<Job>> jobs;
     std::timed_mutex sequence;
     HHOOK hook = nullptr;
     bool enabled = false, test;
     Emit emit;
+    InputMethod inputMethod = InputMethod::KeybdEvent;
     Foreground foreground;
     Logger& logger;
     Metrics* metrics;
@@ -95,27 +110,59 @@ private:
         return pressed.count(key) != 0;
     }
     bool Stopped(const Job& job) const { return WaitForSingleObject(job.cancellation,0) == WAIT_OBJECT_0; }
-    void Send(unsigned key, bool up) {
+    void Send(const Job& job, unsigned key, bool up) {
         if (key == 0 || key > 254) throw std::runtime_error("虚拟键超出有效范围");
-        unsigned scan = MapVirtualKeyW(key,0);
+        INPUT packet{};
+        if (job.inputMethod == InputMethod::QuickInput) {
+            packet = quickinput::KeyboardState(static_cast<BYTE>(key), !up, 0);
+        } else {
+            packet.type = INPUT_KEYBOARD;
+            packet.ki.wVk = static_cast<WORD>(key);
+            packet.ki.wScan = static_cast<WORD>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
+            packet.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+            if ((key >= VK_PRIOR && key <= VK_DOWN) || key == VK_INSERT || key == VK_DELETE ||
+                key == VK_LWIN || key == VK_RWIN || key == VK_DIVIDE) packet.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        const auto scan = packet.ki.wScan;
+        const auto flags = packet.ki.dwFlags;
         if (!scan) throw std::runtime_error("无法转换硬件扫描码");
-        DWORD flags = up ? KEYEVENTF_KEYUP : 0;
-        if ((key >= VK_PRIOR && key <= VK_DOWN) || key == VK_INSERT || key == VK_DELETE || key == VK_LWIN || key == VK_RWIN || key == VK_DIVIDE) flags |= KEYEVENTF_EXTENDEDKEY;
         auto started = metrics ? Qpc() : 0;
-        emit(static_cast<BYTE>(key),static_cast<BYTE>(scan),flags);
+        if (emit) {
+            emit(static_cast<BYTE>(key),static_cast<BYTE>(scan),flags);
+        } else if (job.inputMethod != InputMethod::KeybdEvent) {
+            SetLastError(ERROR_SUCCESS);
+            if (SendInput(1, &packet, sizeof(packet)) != 1) {
+                throw std::runtime_error("SendInput 未能发送按键，Windows 错误码 " + std::to_string(GetLastError()));
+            }
+        } else {
+            keybd_event(static_cast<BYTE>(key),static_cast<BYTE>(scan),flags,0);
+        }
         if (metrics) metrics->send.Record(Milliseconds(Qpc()-started));
     }
+    template<class Action>
+    void WithHeldKeys(const std::vector<unsigned>& keys, Job& job, Action action) {
+        size_t count = 0;
+        std::exception_ptr failure;
+        try {
+            for (auto key : keys) { Send(job,key,false); ++count; }
+            action();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        while (count) {
+            try { Send(job,keys[--count],true); }
+            catch (...) { failure = std::current_exception(); }
+        }
+        if (failure) std::rethrow_exception(failure);
+    }
     void StepRun(const Step& step, Job& job, Timeline& timeline, bool gap, bool preserveIntervals = false) {
+        preserveIntervals = preserveIntervals || job.inputMethod == InputMethod::QuickInput;
         if (Stopped(job)) throw Cancelled{};
         if (step.keys.empty()) return;
-        size_t count = 0;
-        auto release = [&] { while (count) Send(step.keys[--count],true); };
-        try {
-            for (auto key : step.keys) { Send(key,false); ++count; }
+        WithHeldKeys(step.keys,job,[&] {
             if (preserveIntervals) timeline.Reset();
             timeline.Advance(step.hold,job.cancellation,metrics);
-        } catch (...) { release(); throw; }
-        release();
+        });
         if (gap) {
             if (preserveIntervals) timeline.Reset();
             timeline.Advance(step.gap,job.cancellation,metrics);
@@ -133,7 +180,46 @@ private:
     void Once(const std::vector<Step>& steps, Job& job, Timeline& timeline, bool finalGap) {
         for (size_t i = 0; i < steps.size(); ++i) StepRun(steps[i],job,timeline,finalGap || i+1 < steps.size());
     }
+    void PlayEvents(const std::vector<PlaybackEvent>& events, Job& job, Timeline& timeline) {
+        std::vector<unsigned> held;
+        held.reserve(256);
+        std::exception_ptr failure;
+        try {
+            for (const auto& event : events) {
+                if (Stopped(job) || !foreground(job.program)) throw Cancelled{};
+                if (event.action == KeyAction::Wait) {
+                    timeline.Reset();
+                    timeline.Advance(event.delay,job.cancellation,metrics);
+                    continue;
+                }
+                const bool up = event.action == KeyAction::Up;
+                Send(job,event.key,up);
+                auto position = std::find(held.begin(),held.end(),event.key);
+                if (up && position != held.end()) held.erase(position);
+                if (!up && position == held.end()) held.push_back(event.key);
+            }
+        } catch (...) { failure = std::current_exception(); }
+        for (auto it = held.rbegin(); it != held.rend(); ++it) {
+            try { Send(job,*it,true); }
+            catch (...) { failure = std::current_exception(); }
+        }
+        if (failure) std::rethrow_exception(failure);
+    }
     void Run(const Macro& macro, Job& job, Timeline& timeline) {
+        if (job.inputMethod == InputMethod::QuickInput && !macro.playback.empty() &&
+            (macro.behavior == "once" || macro.behavior == "hold")) {
+            do {
+                Serialized(job,timeline,[&] {
+                    const auto started = Qpc();
+                    PlayEvents(macro.playback,job,timeline);
+                    if (macro.behavior == "hold" && Milliseconds(Qpc()-started) < 1) {
+                        timeline.Reset();
+                        timeline.Advance(1,job.cancellation,metrics);
+                    }
+                });
+            } while (macro.behavior == "hold" && !Stopped(job) && foreground(job.program));
+            return;
+        }
         if (macro.steps.empty()) return;
         if (macro.behavior == "repeat") {
             while (!Stopped(job) && foreground(job.program)) {
@@ -148,13 +234,9 @@ private:
                 if (!foreground(job.program)) return;
                 const auto& keys = macro.steps.back().keys;
                 if (keys.empty()) return;
-                size_t count = 0;
-                auto release = [&] { while(count) Send(keys[--count],true); };
-                try {
-                    for (auto key:keys) { Send(key,false); ++count; }
+                WithHeldKeys(keys,job,[&] {
                     while (!Stopped(job) && foreground(job.program)) timeline.Advance(10,job.cancellation,metrics);
-                } catch (...) { release(); throw; }
-                release();
+                });
             });
         } else Serialized(job,timeline,[&] { Once(macro.steps,job,timeline,false); });
     }
@@ -162,6 +244,7 @@ private:
         Reap();
         if (jobs.count(id)) return;
         auto job = std::make_shared<Job>(); job->id=id; job->macroId=macro.id; job->program=profile.program;
+        job->inputMethod=inputMethod;
         if (!job->cancellation.value) throw std::runtime_error("无法创建宏取消信号");
         jobs.emplace(id,job);
         try {
@@ -177,21 +260,65 @@ private:
         } catch (...) { jobs.erase(id); throw; }
     }
     void Stop(const std::string& id) { auto i=jobs.find(id); if(i!=jobs.end()) SetEvent(i->second->cancellation); }
+    void DispatchTrigger(TriggerCommand command) {
+        if (command.macro) Start(command.id,std::move(*command.macro));
+        else Stop(command.id);
+    }
+    void SubmitTrigger(std::string id, std::optional<Macro> macro = std::nullopt) {
+        if (triggerDispatch == TriggerDispatch::Immediate) {
+            DispatchTrigger({std::move(id),std::move(macro)});
+            return;
+        }
+        const bool needsWake = pendingTriggers.empty();
+        if (!macro) {
+            // A hold released before dispatch must never start after release.
+            pendingTriggers.erase(std::remove_if(pendingTriggers.begin(),pendingTriggers.end(),[&](const TriggerCommand& pending) {
+                return pending.macro && pending.id == id;
+            }),pendingTriggers.end());
+        }
+        pendingTriggers.push_back({std::move(id),std::move(macro)});
+        if (needsWake && (!wakeTriggers || !wakeTriggers())) DrainTriggers();
+    }
 public:
     Engine(Logger& log, Metrics* data=nullptr, bool testing=false, Emit sink={}, Foreground match={})
         : test(testing),emit(std::move(sink)),foreground(std::move(match)),logger(log),metrics(data) {
-        if (!emit) emit=[](BYTE key,BYTE scan,DWORD flags) { keybd_event(key,scan,flags,0); };
         if (!foreground) foreground=ForegroundMatches;
     }
     ~Engine() { Disable(); }
     void OnStatus(std::function<void(bool,const std::string&)> callback) { status=std::move(callback); }
-    void Apply(bool active, Profile next) {
+    void OnQueuedTrigger(std::function<bool()> wake) { wakeTriggers=std::move(wake); }
+    void DrainTriggers() {
+        while (!pendingTriggers.empty()) {
+            auto command=std::move(pendingTriggers.front());
+            pendingTriggers.pop_front();
+            try {
+                if (!command.macro || (enabled && foreground(profile.program))) DispatchTrigger(std::move(command));
+            } catch (const std::exception& error) {
+                logger.Write(true,std::string("处理宏触发失败：")+error.what());
+            }
+        }
+    }
+    void Apply(bool active, Profile next, InputMethod method = InputMethod::KeybdEvent,
+               TriggerDispatch dispatch = TriggerDispatch::Immediate) {
+        const bool processingChanged = method != inputMethod || dispatch != triggerDispatch;
+        inputMethod = method;
+        triggerDispatch = dispatch;
         bool changed = _wcsicmp(profile.program.c_str(),next.program.c_str()) != 0;
         profile=std::move(next);
         if(changed) CancelAll();
-        else for(auto& [id,job]:jobs) {
-            auto found=std::find_if(profile.macros.begin(),profile.macros.end(),[&](const Macro& m) { return m.id==job->macroId && m.enabled; });
-            if(found==profile.macros.end()) SetEvent(job->cancellation);
+        else {
+            const auto enabledMacro=[&](int id) {
+                return std::any_of(profile.macros.begin(),profile.macros.end(),[id](const Macro& macro) {
+                    return macro.id == id && macro.enabled;
+                });
+            };
+            if (processingChanged) pendingTriggers.clear();
+            else pendingTriggers.erase(std::remove_if(pendingTriggers.begin(),pendingTriggers.end(),[&](const TriggerCommand& command) {
+                return command.macro && !enabledMacro(command.macro->id);
+            }),pendingTriggers.end());
+            for (auto& [id,job]:jobs) {
+                if (processingChanged || !enabledMacro(job->macroId)) SetEvent(job->cancellation);
+            }
         }
         SetEnabled(active);
     }
@@ -205,10 +332,11 @@ public:
             if(!hook) { current=nullptr; throw std::runtime_error("无法安装全局键盘监听"); }
         }
         enabled=true; if(metrics) metrics->enabled=1;
-        logger.Write(false,"全局宏引擎已启用；C++、keybd_event、最低优先级线程和绝对时间轴");
+        logger.Write(false,"全局宏引擎已启用");
         if(status) status(true,"宏已启用。");
     }
     void CancelAll() {
+        pendingTriggers.clear();
         for(auto& [id,job]:jobs) SetEvent(job->cancellation);
         for(auto& [id,job]:jobs) if(job->thread.joinable()) job->thread.join();
         jobs.clear();
@@ -237,16 +365,16 @@ public:
                 auto step=std::find_if(macro.steps.begin(),macro.steps.end(),[key](const Step& s) { return s.keys.size()==1 && s.keys[0]==key; });
                 if(step==macro.steps.end()) continue;
                 auto id="repeat:"+std::to_string(macro.id)+":"+std::to_string(key);
-                if(!down) Stop(id);
+                if(!down) SubmitTrigger(id);
                 if(!matches) continue;
-                if(first) { auto copy=macro; copy.steps={*step}; Start(id,std::move(copy)); }
+                if(first) { auto copy=macro; copy.steps={*step}; SubmitTrigger(id,std::move(copy)); }
                 handled=true;
             } else {
                 if(macro.triggerKey!=key) continue;
                 auto id="trigger:"+std::to_string(macro.id)+":"+std::to_string(key);
-                if(!down && (macro.behavior=="hold" || macro.behavior=="latch")) { Stop(id); handled=true; continue; }
+                if(!down && (macro.behavior=="hold" || macro.behavior=="latch")) { SubmitTrigger(id); handled=true; continue; }
                 if(!matches || !std::all_of(macro.modifiers.begin(),macro.modifiers.end(),[&](unsigned mod) { return Modifier(mod); })) continue;
-                if(first) Start(id,macro);
+                if(first) SubmitTrigger(id,macro);
                 handled=true;
             }
         }

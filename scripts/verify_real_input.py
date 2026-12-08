@@ -1,8 +1,11 @@
 """编译独立接收窗口，真实走 Windows 发键和消息队列；仅用于明确授权的本机验收。"""
 from pathlib import Path
-import os,subprocess,json,time,hashlib,ctypes
+import argparse,os,subprocess,json,time,hashlib,ctypes
 ROOT=Path(__file__).resolve().parents[1]
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--keyboard-playback',action='store_true',help='只验收键盘动作回放和停止')
+    args=parser.parse_args()
     output=ROOT/'logs'/('真实发键-'+time.strftime('%Y%m%d-%H%M%S'));output.mkdir(parents=True)
     base=Path(os.environ.get('KEYBOARD_MACRO_MSVC_ROOT',str(ROOT.parents[3]/'X86/MSVC2022')))
     vc=sorted((base/'VC/Tools/MSVC').iterdir())[-1];sdk=base/'Windows Kits/10';version=sorted((sdk/'Include').iterdir())[-1].name
@@ -12,6 +15,7 @@ def main():
     exe=output/'KeyboardMacroInputProbe.exe'
     subprocess.run([str(vc/'bin/Hostx64/x64/cl.exe'),'/nologo','/std:c++17','/EHsc','/utf-8','/O2','/MT','/W4','/DUNICODE','/D_UNICODE',str(ROOT/'NativeHost/real_input_probe.cpp'),'/Fo:'+str(output/'probe.obj'),'/Fe:'+str(exe),'/link','/SUBSYSTEM:WINDOWS','user32.lib','shell32.lib','shlwapi.lib','ole32.lib','version.lib','advapi32.lib','imm32.lib'],env=env,cwd=output,check=True)
     env['KEYBOARD_MACRO_REAL_TEST_ROOT']=str(output)
+    if args.keyboard_playback:env['KEYBOARD_MACRO_PLAYBACK_CHECK']='1'
     try:result=subprocess.run([str(exe)],env=env,cwd=output,timeout=35)
     finally:
         # 仅发送释放，避免测试进程异常退出留下修饰键；不发送任何新的按下。

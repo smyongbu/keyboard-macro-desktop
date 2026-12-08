@@ -22,19 +22,32 @@ inline std::wstring DisplayName(const std::wstring& path) {
     return fs::path(path).stem().wstring();
 }
 inline Json VisibleWindows() {
-    struct Collection { Json result=Json::array(); std::set<std::wstring> seen; } collection;
+    struct Collection { Json result=Json::array(); std::set<std::wstring> seen; std::map<DWORD, std::wstring> names; bool snapshotTaken = false; } collection;
     EnumWindows([](HWND window,LPARAM param)->BOOL {
         auto& output=*reinterpret_cast<Collection*>(param);
         if(!IsWindowVisible(window)||GetWindow(window,GW_OWNER)||GetWindowTextLengthW(window)<=0) return TRUE;
         DWORD pid=0; GetWindowThreadProcessId(window,&pid);
-        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
-        if(!process.value) return TRUE;
-        wchar_t path[32768]; DWORD size=ARRAYSIZE(path);
-        if(!QueryFullProcessImageNameW(process,0,path,&size)) return TRUE;
-        auto executable=fs::path(path).filename().wstring(), folded=executable;
+        const auto path = ProcessImagePath(pid);
+        std::wstring executable, name;
+        if (!path.empty()) {
+            executable = fs::path(path).filename().wstring();
+            name = DisplayName(path);
+        } else {
+            if (!output.snapshotTaken) {
+                output.names = ProcessExecutableNames();
+                output.snapshotTaken = true;
+            }
+            const auto found = output.names.find(pid);
+            if (found == output.names.end()) return TRUE;
+            executable = found->second;
+            wchar_t title[512]{};
+            GetWindowTextW(window, title, ARRAYSIZE(title));
+            name = *title ? title : executable;
+        }
+        auto folded = executable;
         std::transform(folded.begin(),folded.end(),folded.begin(),towlower);
         if(!output.seen.insert(folded).second) return TRUE;
-        try { output.result.push_back({{"name",Utf8(DisplayName(path))},{"executable",Utf8(executable)},{"pid",pid}}); }
+        try { output.result.push_back({{"name",Utf8(name)},{"executable",Utf8(executable)},{"pid",pid}}); }
         catch(...) { return TRUE; }
         return TRUE;
     },reinterpret_cast<LPARAM>(&collection));
@@ -56,7 +69,9 @@ public:
         auto state=Json::parse(content);
         if(!state.is_object()||!state.contains("profiles")||!state["profiles"].is_array()||state["profiles"].empty()) throw std::runtime_error("配置格式无效");
         for(const auto& profile:state["profiles"]) ParseProfile(profile);
-        AtomicWrite(stateFile,state.dump(2));
+        auto stored = state.dump(2);
+        if (stored.size() > 1024*1024) stored = state.dump();
+        AtomicWrite(stateFile,stored);
     }
     Json Request(const std::string& method,const std::string& path,const std::string& body,int& code) {
         try {

@@ -632,6 +632,9 @@ textarea::placeholder {
   width: 520px;
 }
 
+#program-settings-panel label { margin: 0; }
+#program-other-settings { margin-left: auto; }
+
 .program-toolbar {
   display: flex;
   justify-content: space-between;
@@ -881,7 +884,7 @@ aside { --sidebar-text-inset: 7px; }
   font-weight: 600;
 }
 
-#shortcut-dialog .settings-timing-row {
+#shortcut-dialog .settings-row + .settings-row {
   margin-top: .75rem;
 }
 
@@ -927,4 +930,34 @@ aside { --sidebar-text-inset: 7px; }
 
 #shortcut-dialog .dialog-actions button {
   min-width: 4.75rem;
+}
+
+#program-settings-dialog .settings-row + .settings-row { margin-top: .75rem; }
+
+.program-settings-group {
+  padding: .75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8faf8;
+}
+#program-settings-dialog .program-settings-group .settings-row {
+  padding: .5rem 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+.program-settings-group .settings-copy {
+  flex: 0 1 auto;
+}
+.program-settings-group .settings-copy label,
+#program-settings-dialog .program-settings-group .hint {
+  margin: 0;
+}
+
+.playback-summary { align-self: center; overflow-wrap: anywhere; }
+
+#program-settings-dialog .playback-setting-label {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
 }

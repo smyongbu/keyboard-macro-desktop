@@ -81,6 +81,32 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         Require(Milliseconds(nextPress.load()-firstRelease.load())>=25,
                 "连发在调度延迟后吞掉了松开间隔");
     }
+    events.clear();{
+        Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
+        int wakes=0;
+        engine.OnQueuedTrigger([&] { ++wakes; return true; });
+        Macro macro;macro.id=1;macro.behavior="latch";macro.triggerKey=VK_F8;macro.steps={{{0x41},5,5}};
+        Profile profile;profile.macros={macro};
+        engine.Apply(true,profile,InputMethod::KeybdEvent,TriggerDispatch::Queued);
+        Require(engine.Input(VK_F8,true)&&engine.Jobs()==0&&wakes==1,"触发未交给队列");
+        engine.Input(VK_F8,false);
+        engine.DrainTriggers();
+        Require(engine.Jobs()==0&&size()==0,"已松开的触发仍然启动");
+        engine.Input(VK_F8,true);
+        engine.DrainTriggers();
+        for(int i=0;i<500&&size()==0;++i) Sleep(2);
+        Require(size()==1,"队列未启动保持末键");
+        engine.Input(VK_F8,false);
+        Require(engine.Jobs()==1,"松开动作未交给队列");
+        engine.DrainTriggers();
+        wait(engine);
+        Require(size()==2&&(events.back().second&KEYEVENTF_KEYUP),"队列未释放保持键");
+        engine.Input(VK_F8,true);
+        engine.Disable();
+        engine.SetEnabled(true);
+        engine.DrainTriggers();
+        Require(engine.Jobs()==0&&size()==2,"禁用前留下的触发在重新启用后执行");
+    }
     Backend backend(directory/L"state",logger);int code=0;
     auto state=Json{{"profiles",Json::array({{{"id",1},{"name","兼容配置"},{"program",""},{"macros",Json::array()}}})},{"macroEnabled",false}};
     Require(backend.Request("POST","/api/state",state.dump(),code)["saved"]==true&&code==200,"配置保存失败");
@@ -97,6 +123,6 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
     Require(!MigrateConfig(directory/L"首次运行",directory/L"不存在.json"),"无旧配置时错误迁移");
     Require(fs::exists(directory/L"state"/ConfigName),"配置文件名不正确");
     Require(backend.Request("GET","/api/windows","",code)["windows"].is_array(),"程序列表无效");
-    AtomicWrite(directory/L"C++自检.json",Json{{"result","通过"},{"modes",4},{"recursiveInputIgnored",true},{"releaseOnStop",true},{"configuration",true},{"realKeysSent",false}}.dump(2));
+    AtomicWrite(directory/L"C++自检.json",Json{{"result","通过"},{"modes",4},{"recursiveInputIgnored",true},{"releaseOnStop",true},{"configuration",true},{"queuedTrigger",true},{"realKeysSent",false}}.dump(2));
 }
 }

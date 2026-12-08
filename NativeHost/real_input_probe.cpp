@@ -87,17 +87,73 @@ Json Timing(int hold,int gap,long long stop) {
     return {{"requested_hold_ms",hold},{"requested_gap_ms",gap},{"hold",h},{"gap",g},{"period",p},{"cancelled_hold_excluded",interrupted}};
 }
 }
+void AwaitEvents(size_t count) {
+    const auto timeout = Clock::now() + std::chrono::seconds(2);
+    while (received.size() < count && Clock::now() < timeout) Pump(5);
+}
+void CheckQuickInput(Json& report) {
+    Engine engine(logger,&metrics,true,{},[](const std::wstring&) {return GetForegroundWindow()==receiver;});
+    Clear("quickinput-overlap");
+    auto custom = Make("once",30,50);
+    custom.macros.front().steps.clear();
+    custom.macros.front().playback = {
+        {KeyAction::Down,VK_F13,0}, {KeyAction::Down,VK_F14,0}, {KeyAction::Wait,0,40},
+        {KeyAction::Up,VK_F13,0}, {KeyAction::Up,VK_F14,0}
+    };
+    engine.Apply(true,custom,InputMethod::QuickInput);
+    engine.Input(VK_F8,true); AwaitEvents(4); engine.Input(VK_F8,false);
+    Require(received.size()==4 && received[0].key==VK_F13 && !received[0].up &&
+            received[1].key==VK_F14 && !received[1].up && received[2].key==VK_F13 &&
+            received[2].up && received[3].key==VK_F14 && received[3].up,"键盘回放交错顺序错误");
+    report["quickinput_wait_ms"]=Milliseconds(received[2].ticks-received[1].ticks);
+    Require(report["quickinput_wait_ms"].get<double>()>=30,"自定义回放跳过等待");
+    Clear("quickinput-cancel");
+    custom.macros.front().playback[2].delay=60000;
+    engine.Apply(true,custom,InputMethod::QuickInput);
+    engine.Input(VK_F8,true); AwaitEvents(2); engine.SetEnabled(false); AwaitEvents(4);
+    Require(received.size()==4 && received[2].key==VK_F14 && received[2].up &&
+            received[3].key==VK_F13 && received[3].up,"中止回放没有释放全部按键");
+    report["quickinput_overlap_and_cancel"]=true;
+}
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
     auto directory=Environment(L"KEYBOARD_MACRO_REAL_TEST_ROOT");
     if(directory.empty()) return 2;
     fs::path output(directory);logger.root=output/L"logs";
-    Json report={{"trigger","Engine::Input 模拟按住/松开；不是实体键盘事件"},{"output","默认 keybd_event → Windows 输入队列 → 独立测试窗口 WM_KEYDOWN/WM_KEYUP"},{"qpc_frequency",Frequency()}};
+    Json report={{"trigger","Engine::Input 模拟按住/松开；不是实体键盘事件"},{"output","Windows 输入队列 → 独立测试窗口 WM_KEYDOWN/WM_KEYUP"},{"qpc_frequency",Frequency()}};
     try {
         logger.Write(false,"开始真实发键和计时验收");
         WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=Procedure;cls.lpszClassName=L"KeyboardMacroInputProbe";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassW(&cls);
         receiver=CreateWindowExW(WS_EX_TOPMOST,cls.lpszClassName,L"按键助手真实发键验收窗口（测试中请勿切换）",WS_OVERLAPPEDWINDOW,180,150,900,500,nullptr,nullptr,instance,nullptr);
         Require(receiver!=nullptr,"测试窗口创建失败");ImmAssociateContext(receiver,nullptr);previousForeground=GetForegroundWindow();ShowWindow(receiver,SW_SHOW);Activate(receiver);Pump(300,false);Pump(50);
+        CheckQuickInput(report);
+        if (!Environment(L"KEYBOARD_MACRO_PLAYBACK_CHECK").empty()) {
+            SavePhase();
+            DestroyWindow(receiver);
+            if (IsWindow(previousForeground)) Activate(previousForeground);
+            report["result"]="通过";
+            AtomicWrite(output/L"真实发键验收.json",report.dump(2));
+            AtomicWrite(output/L"收到的按键.json",raw.dump(2));
+            return 0;
+        }
         Engine engine(logger,&metrics,false);active=&engine;
+        Clear("switch-input-method");
+        const auto latch=Make("latch",30,50,{VK_CONTROL,VK_F15});
+        engine.Apply(true,latch);
+        engine.Input(VK_F8,true);Pump(80);
+        Require(received.size()==2,"切换方式前未保持组合键");
+        engine.Apply(true,latch,InputMethod::SendInput);Pump(100);
+        Require(engine.Jobs()==0&&received.size()==4&&received[2].up&&received[3].up,
+                "切换发送方式没有停止并释放旧宏");
+        engine.Input(VK_F8,false);
+        Clear("send-input");
+        engine.Input(VK_F8,true);Pump(80);
+        Require(received.size()==2&&received[1].key==VK_F15&&received[1].ctrl,
+                "SendInput 未发送组合键");
+        engine.Input(VK_F8,false);Pump(100);engine.Disable();
+        Require(received.size()==4&&received[2].up&&received[2].key==VK_F15&&received[3].up&&received[3].key==VK_CONTROL,
+                "SendInput 未按顺序释放组合键");
+        report["switch_input_method"]=true;
+        report["send_input_combination"]=true;
         for(auto rhythm:std::vector<std::pair<int,int>>{{25,20},{30,50},{5,5}}) {
             Clear("repeat-"+std::to_string(rhythm.first)+"-"+std::to_string(rhythm.second));
             engine.Apply(true,Make("repeat",rhythm.first,rhythm.second));

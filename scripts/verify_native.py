@@ -9,7 +9,7 @@ def main():
     alone=root/'仅一个文件 中文 空格';alone.mkdir(parents=True)
     exe=alone/source.name;shutil.copy2(source,exe)
     data=root/'隔离配置';data.mkdir()
-    state={'profiles':[{'id':1,'name':'C++兼容配置','program':'','macros':[]}],'selectedProfile':1,'selectedMacro':None,'showMacroNames':True,'macroEnabled':False}
+    state={'profiles':[{'id':1,'name':'C++兼容配置','program':'','macros':[]},{'id':2,'name':'独立配置','program':'','macros':[]}],'inputMethod':'sendInput','selectedProfile':1,'selectedMacro':None,'showMacroNames':True,'macroEnabled':False}
     (data/'按键助手配置.json').write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
     env={**os.environ,'KEYBOARD_MACRO_DATA_ROOT':str(data)}
     for mode in [['--check'],['--webview-dialog-check'],['--startup-check']]:
@@ -18,7 +18,7 @@ def main():
     receipt=json.loads((data/'启动验收.json').read_text(encoding='utf-8'))
     preflight=json.loads((data/'WebView2检测验收.json').read_text(encoding='utf-8'));assert all(preflight.values())
     guide=json.loads((data/'WebView2引导窗口验收.json').read_text(encoding='utf-8'));assert all(guide.values())
-    assert all(receipt.get(k) for k in ['title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','nativeFrame','resizeEdges','minimize'])
+    assert all(receipt.get(k) for k in ['title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','inputMethodSettings','triggerDispatchSettings','playbackVerified','nativeFrame','resizeEdges','minimize'])
     assert json.loads((data/'按键助手配置.json').read_text(encoding='utf-8'))==state
     assert len(list(alone.iterdir()))==1
     import struct
@@ -26,7 +26,8 @@ def main():
     assert struct.unpack_from('<H',pe,offset+24)[0]==0x20b
     assert struct.unpack_from('<II',pe,offset+24+112+14*8)==(0,0),'不应包含 CLR 入口'
     assert b'Microsoft.Windows.Common-Controls' in pe,'系统引导对话框的清单必须内嵌，不能依赖额外文件'
-    assert 'nlohmann/json' in subprocess.check_output([str(exe),'--licenses']).decode('utf-8')
+    licenses=subprocess.check_output([str(exe),'--licenses']).decode('utf-8')
+    assert all(name in licenses for name in ('nlohmann/json','QuickInput','GNU GENERAL PUBLIC LICENSE'))
     failed=subprocess.run([str(exe),'--check','--simulate-failure'],env=env,timeout=10)
     assert failed.returncode==1
     assert '可控失败测试' in (data/'logs/错误.log').read_text(encoding='utf-8')

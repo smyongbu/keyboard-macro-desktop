@@ -39,6 +39,7 @@ def main():
     disabled_icon = (ROOT / 'assets/按键助手托盘-宏关闭.ico').as_posix()
     resources.append(f'2 ICON "{disabled_icon}"')
     licenses='nlohmann/json v3.12.0 (MIT)\n'+(ROOT/'NativeHost/third_party/nlohmann/LICENSE.MIT').read_text(encoding='utf-8')+'\nWebView2 SDK 1.0.4191.47\n'+(web/'LICENSE.txt').read_text(encoding='utf-8-sig')+'\n'+(web/'NOTICE.txt').read_text(encoding='utf-8-sig')
+    licenses += '\nQuickInput 2026-11-26, keyboard branch of Input::State (adapted), ChiyukiGana/Quickinput\n' + (ROOT/'NativeHost/third_party/quickinput/LICENSE').read_text(encoding='utf-8')
     (out/'licenses.txt').write_text(licenses,encoding='utf-8')
     resources.append(f'107 RCDATA "{(out/"licenses.txt").as_posix()}"')
     for i,name in enumerate(FILES,101):
@@ -79,7 +80,7 @@ END''')
     run([vc/'bin/Hostx64/x64/cl.exe','/nologo','/std:c++17','/EHsc','/utf-8','/O2','/MT','/W4','/DUNICODE','/D_UNICODE',
          '/I'+str(web/'build/native/include'),'/I'+str(out),ROOT/'NativeHost/main.cpp',
          '/Fo:'+str(out/'main.obj'),'/Fe:'+str(executable),out/'app.res',
-         '/link','/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED',web/'build/native/x64/WebView2LoaderStatic.lib',
+         '/link','/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED',"/MANIFESTUAC:level='requireAdministrator' uiAccess='false'",web/'build/native/x64/WebView2LoaderStatic.lib',
          'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib'])
     print(str(executable),executable.stat().st_size,hashlib.sha256(executable.read_bytes()).hexdigest(),flush=True)
     if args.check:

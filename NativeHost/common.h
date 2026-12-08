@@ -148,7 +148,9 @@ inline std::vector<unsigned> Keys(const std::string& text, bool distinct = true)
     return result;
 }
 struct Step { std::vector<unsigned> keys; int hold = 30, gap = 50; };
-struct Macro { int id = 0; bool enabled = true; std::string behavior, trigger; unsigned triggerKey = 0; std::vector<unsigned> modifiers; std::vector<Step> steps; };
+enum class KeyAction { Down, Up, Wait };
+struct PlaybackEvent { KeyAction action; unsigned key; int delay; };
+struct Macro { int id = 0; bool enabled = true; std::string behavior, trigger; unsigned triggerKey = 0; std::vector<unsigned> modifiers; std::vector<Step> steps; std::vector<PlaybackEvent> playback; };
 struct Profile { std::wstring program; std::vector<Macro> macros; };
 inline Profile ParseProfile(const Json& data) {
     Profile result;
@@ -169,16 +171,64 @@ inline Profile ParseProfile(const Json& data) {
             if (!item["steps"].is_array() || item["steps"].size() > 10000) throw std::runtime_error("按键序列格式无效");
             for (const auto& source : item["steps"]) macro.steps.push_back({Keys(source.value("key", std::string())), std::clamp(source.value("hold",30),1,60000), std::clamp(source.value("gap",50),0,60000)});
         }
+        if (item.contains("playback")) {
+            const auto& events = item.at("playback");
+            if (!events.is_array() || events.size() > 60000) throw std::runtime_error("键盘动作数量无效");
+            for (const auto& event : events) {
+                const auto action = event.at("action").get<std::string>();
+                if (action == "wait") {
+                    const auto delay = event.at("ms").get<int>();
+                    if (delay < 0 || delay > 60000) throw std::runtime_error("等待时间无效");
+                    macro.playback.push_back({KeyAction::Wait, 0, delay});
+                } else {
+                    const auto key = Key(event.at("key").get<std::string>());
+                    if (!key || (action != "down" && action != "up")) throw std::runtime_error("键盘动作无效");
+                    macro.playback.push_back({action == "down" ? KeyAction::Down : KeyAction::Up, key, 0});
+                }
+            }
+        }
         result.macros.push_back(std::move(macro));
     }
     return result;
 }
+inline std::wstring ProcessImagePath(DWORD pid) {
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    wchar_t path[32768];
+    DWORD size = ARRAYSIZE(path);
+    if (!process.value || !QueryFullProcessImageNameW(process, 0, path, &size)) return {};
+    return std::wstring(path, size);
+}
+inline std::map<DWORD, std::wstring> ProcessExecutableNames() {
+    std::map<DWORD, std::wstring> names;
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (snapshot.value == INVALID_HANDLE_VALUE) return names;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL found = Process32FirstW(snapshot, &entry); found; found = Process32NextW(snapshot, &entry)) {
+        names.emplace(entry.th32ProcessID, entry.szExeFile);
+    }
+    return names;
+}
 inline bool ForegroundMatches(const std::wstring& program) {
     if (program.empty()) return true;
-    DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
-    if (!process.value) return false;
-    wchar_t path[32768]; DWORD size = ARRAYSIZE(path);
-    return QueryFullProcessImageNameW(process,0,path,&size) && _wcsicmp(fs::path(path).filename().c_str(), program.c_str()) == 0;
+    const auto window = GetForegroundWindow();
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (!pid) return false;
+
+    const auto path = ProcessImagePath(pid);
+    if (!path.empty()) return _wcsicmp(fs::path(path).filename().c_str(), program.c_str()) == 0;
+
+    // Avoid taking a system-wide snapshot on every repeat cycle.
+    struct Lookup { HWND window{}; DWORD pid{}; Clock::time_point expires{}; std::wstring executable; };
+    thread_local Lookup lookup;
+    const auto now = Clock::now();
+    if (lookup.window != window || lookup.pid != pid || now >= lookup.expires) {
+        const auto names = ProcessExecutableNames();
+        const auto found = names.find(pid);
+        lookup = {window, pid, now + std::chrono::milliseconds(500),
+                  found == names.end() ? std::wstring{} : found->second};
+    }
+    return GetForegroundWindow() == window && _wcsicmp(lookup.executable.c_str(), program.c_str()) == 0;
 }
 }
