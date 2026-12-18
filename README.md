@@ -61,3 +61,7 @@ C++ 桌面版在 Windows 通知区域显示闪电键帽，宏启用时为红色�
 已补充真实 Windows 发键验收：连发、组合键、松开停止、保持末键及总开关通过；三组节奏和独立计时器的实测结果见 [C++ 测试记录](NativeHost/README.md)。触发由测试驱动模拟，输出真实进入 Windows 输入队列；尚未进行实体键盘及游戏内完整操作验收。
 
 截图使用当前桌面 WebView2 界面和独立示例配置，宏总开关关闭。
+
+## 开源许可
+
+按键助手采用 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only）。项目包含改编自 [QuickInput](NativeHost/third_party/quickinput/keyboard.h) 的键盘输入代码，沿用其 [GPLv3 许可](NativeHost/third_party/quickinput/LICENSE)。[nlohmann/json](NativeHost/third_party/nlohmann/LICENSE.MIT) 采用 MIT 许可。WebView2 SDK 的许可与第三方声明见 [C++ 开发说明](NativeHost/README.md)。
