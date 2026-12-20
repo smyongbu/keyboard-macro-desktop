@@ -4,7 +4,7 @@
 
 录制键盘和鼠标操作，在时间轴上调整按键、点击和鼠标移动，再用一个快捷键回放。也可以手动添加按键，逐个设置按住时间和间隔。
 
-[**下载 Windows x64 版 1.2.20**](https://github.com/smyongbu/keyboard-macro-desktop/releases/download/v1.2.20/key-assistant-1.2.20-win-x64.exe) · [版本说明](https://github.com/smyongbu/keyboard-macro-desktop/releases/tag/v1.2.20) · [官网](https://macro.215656.xyz/) · [源码运行](NativeHost/README.md)
+[**下载 Windows x64 版 1.2.21**](https://github.com/smyongbu/keyboard-macro-desktop/releases/download/v1.2.21/key-assistant-1.2.21-win-x64.exe) · [版本说明](https://github.com/smyongbu/keyboard-macro-desktop/releases/tag/v1.2.21) · [官网](https://macro.215656.xyz/) · [源码运行](NativeHost/README.md)
 
 支持 Windows 10（1903 及以上）和 Windows 11（64 位）。
 

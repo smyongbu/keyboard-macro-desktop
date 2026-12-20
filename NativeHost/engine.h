@@ -252,15 +252,15 @@ private:
         std::exception_ptr failure;
         try {
             for (const auto& event : events) {
-                if (event.action == KeyAction::Wait) {
+                const bool wait = event.action == KeyAction::Wait;
+                if (wait) {
                     if (Stopped(job) || !foreground(job.program)) throw Cancelled{};
                     timeline.Reset();
-                    timeline.Advance(event.delay,job.cancellation,metrics);
-                    continue;
                 }
-                // 录制动作共用一条时间轴。跨设备筛选后间隔可能超过单次计时上限。
-                for (int remaining = event.delay; remaining > 0; remaining -= 60000)
-                    timeline.Advance(std::min(remaining, 60000), job.cancellation, metrics);
+                // 慢速回放或跨设备筛选后，间隔可能超过单次计时上限。
+                for (auto remaining = event.delay; remaining > 0; remaining -= 60000)
+                    timeline.Advance(static_cast<int>(std::min(remaining, 60000LL)), job.cancellation, metrics);
+                if (wait) continue;
                 if (Stopped(job) || !foreground(job.program)) throw Cancelled{};
                 if (holdingLast && event.key == lastPress->key &&
                     event.action == (lastPress->action == KeyAction::Down ? KeyAction::Up : KeyAction::MouseUp)) continue;
@@ -299,11 +299,15 @@ private:
                     const auto started = Qpc();
                     PlayEvents(events,job,timeline,macro.behavior == "latch",macro.relativeMouse);
                     if (remaining > 0) --remaining;
-                    if (looping && (macro.repeatCount == 0 || remaining > 0) && Milliseconds(Qpc()-started) < 1) {
+                    if (looping && !macro.loopGapMs && canLoop() && Milliseconds(Qpc()-started) < 1) {
                         timeline.Reset();
                         timeline.Advance(1,job.cancellation,metrics);
                     }
                 });
+                if (looping && macro.loopGapMs > 0 && canLoop()) {
+                    timeline.Reset();
+                    timeline.Advance(macro.loopGapMs, job.cancellation, metrics);
+                }
             } while (looping && canLoop());
             return;
         }
@@ -332,9 +336,12 @@ private:
             });
         } else Serialized(job,timeline,[&] { Once(macro.steps,job,timeline,false); });
     }
-    void Start(const std::string& id, Macro macro) {
+    void Start(const std::string& id, Macro macro, bool cancelRunning = false) {
         Reap();
-        if (jobs.count(id)) return;
+        if (const auto running = jobs.find(id); running != jobs.end()) {
+            if (cancelRunning) SetEvent(running->second->cancellation);
+            return;
+        }
         auto job = std::make_shared<Job>(); job->id=id; job->macroId=macro.id; job->program=profile.program;
         job->inputMethod=inputMethod;
         if (!job->cancellation.value) throw std::runtime_error("无法创建宏取消信号");
@@ -382,7 +389,7 @@ public:
                 if (!old->recording && !updated->recording) return true;
                 // 修改回放通道、动作或触发键后，正在执行的旧录制都应停止。
                 return old->recording && updated->recording && old->relativeMouse == updated->relativeMouse &&
-                       *old->recording == *updated->recording;
+                       old->loopGapMs == updated->loopGapMs && *old->recording == *updated->recording;
             };
             for (auto& [id,job]:jobs) {
                 if (processingChanged || !enabledMacro(job->macroId)) SetEvent(job->cancellation);
@@ -443,7 +450,7 @@ public:
                 const bool stopOnRelease = macro.behavior == "latch" || (macro.behavior == "hold" && macro.repeatCount == 0);
                 if(!down && stopOnRelease) { Stop(id); handled=true; continue; }
                 if(!matches || !std::all_of(macro.modifiers.begin(),macro.modifiers.end(),[&](unsigned mod) { return Modifier(mod); })) continue;
-                if(first) Start(id,macro);
+                if(first) Start(id,macro,!stopOnRelease);
                 handled=true;
             }
         }

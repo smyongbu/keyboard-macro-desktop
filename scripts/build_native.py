@@ -84,7 +84,7 @@ END''')
          '/I'+str(web/'build/native/include'),'/I'+str(out),ROOT/'NativeHost/main.cpp',
          '/Fo:'+str(out/'main.obj'),'/Fe:'+str(executable),out/'app.res',
          '/link','/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED',"/MANIFESTUAC:level='requireAdministrator' uiAccess='false'",web/'build/native/x64/WebView2LoaderStatic.lib',
-         'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib','gdi32.lib','gdiplus.lib'])
+         'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib','gdi32.lib','gdiplus.lib','dwmapi.lib'])
     print(str(executable),executable.stat().st_size,hashlib.sha256(executable.read_bytes()).hexdigest(),flush=True)
     if args.check:
         (ROOT/'logs').mkdir(exist_ok=True)

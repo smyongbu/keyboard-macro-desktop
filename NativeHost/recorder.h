@@ -3,6 +3,29 @@
 
 namespace km {
 
+enum class ShortcutInput { Ignore, Consume, Released };
+
+class RecordingShortcutPress {
+    bool pressed = false, captured = false;
+public:
+    void Reset(bool alreadyDown = false) { pressed = alreadyDown; captured = false; }
+
+    ShortcutInput Update(bool down, bool modified) {
+        if (down && !pressed) captured = !modified;
+        pressed = down;
+        if (!captured) return ShortcutInput::Ignore;
+        if (down) return ShortcutInput::Consume;
+        captured = false;
+        return ShortcutInput::Released;
+    }
+};
+
+inline bool HasRecordingShortcutModifier(const KBDLLHOOKSTRUCT& key) {
+    return (key.flags & LLKHF_ALTDOWN) ||
+        ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT) |
+          GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000);
+}
+
 // 所有输入回调和窗口消息在同一线程运行。录制中只保存动作，结束后再生成网页数据。
 class Recorder {
     enum class Kind { Down, Up, Move, MouseDown, MouseUp, Wheel, HWheel };
@@ -20,6 +43,8 @@ class Recorder {
     HWND owner = nullptr;
     HHOOK keyboardHook = nullptr, mouseHook = nullptr;
     bool keyboard = false;
+    DWORD stopKey = 0;
+    RecordingShortcutPress stopPress;
     DWORD start = 0, stoppedAt = duration;
     std::vector<Action> events, held;
     const char* reason = nullptr;
@@ -105,18 +130,20 @@ class Recorder {
         }
     }
 
-    bool OnKey(WPARAM message, const KBDLLHOOKSTRUCT& data) {
+    bool OnKey(WPARAM message, const KBDLLHOOKSTRUCT& data, bool modified = false) {
         if (data.flags & LLKHF_INJECTED) return false;
-        if (data.vkCode == VK_ESCAPE) {
-            if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        if (stopKey && data.vkCode == stopKey) {
+            const auto input = stopPress.Update(down, modified);
+            // 松开后再结束，起止按键都留在录制控制流程中。
+            if (input == ShortcutInput::Released) {
                 stoppedAt = Elapsed(data.time);
                 reason = "";
             }
-            return true;
+            if (input != ShortcutInput::Ignore) return true;
         }
         if (!keyboard || data.vkCode < VK_BACK || data.vkCode > 254 ||
                 !MapVirtualKeyW(data.vkCode, MAPVK_VK_TO_VSC)) return false;
-        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         Append({Elapsed(data.time), down ? Kind::Down : Kind::Up, static_cast<int>(data.vkCode), {}});
         return false;
     }
@@ -147,8 +174,11 @@ class Recorder {
     }
 
     static LRESULT CALLBACK Keyboard(int code, WPARAM message, LPARAM data) noexcept {
-        if (code == HC_ACTION && current && !current->reason &&
-                current->OnKey(message, *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data))) return 1;
+        if (code == HC_ACTION && current && !current->reason) {
+            const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
+            const bool modified = key.vkCode == current->stopKey && HasRecordingShortcutModifier(key);
+            if (current->OnKey(message, key, modified)) return 1;
+        }
         return CallNextHookEx(nullptr, code, message, data);
     }
     static LRESULT CALLBACK Mouse(int code, WPARAM message, LPARAM data) noexcept {
@@ -171,14 +201,15 @@ public:
     Recorder& operator=(const Recorder&) = delete;
     ~Recorder() { Detach(); }
 
-    void Start(HWND window, bool keys, bool mouse) {
+    void Start(HWND window, bool keys, bool mouse, DWORD shortcut) {
         if (current || (!keys && !mouse)) throw std::runtime_error("录制选项无效");
         events.reserve(limit);
         held.reserve(256);
         owner = window;
         keyboard = keys;
+        stopKey = shortcut;
         auto module = GetModuleHandleW(nullptr);
-        // 仅录鼠标时，键盘回调只处理 Esc 停止。
+        // 仅录鼠标时，键盘回调只处理自定义停录快捷键。
         keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, Keyboard, module, 0);
         if (mouse) mouseHook = SetWindowsHookExW(WH_MOUSE_LL, Mouse, module, 0);
         if (!keyboardHook || (mouse && !mouseHook)) {
@@ -202,7 +233,7 @@ public:
     }
     Json Finish(DWORD time, DWORD* endedAt = nullptr) {
         Detach();
-        // Esc 和数量上限在回调中即刻生效，避免把下一次窗口计时器的延迟算进按住时长。
+        // 停录快捷键和数量上限在回调中即刻生效，避免把计时器延迟算进按住时长。
         const DWORD releaseAt = std::min(Elapsed(time), stoppedAt);
         if (endedAt) *endedAt = releaseAt;
         const auto lastMouse = std::find_if(events.rbegin(), events.rend(), [](const Action& event) {

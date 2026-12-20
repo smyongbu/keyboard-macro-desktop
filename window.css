@@ -112,6 +112,10 @@ html.desktop-host .workspace {
 
 html.desktop-host .top { flex: none; }
 
+html.desktop-host.over-resize-edge * {
+  cursor: var(--window-resize-cursor) !important;
+}
+
 @media (max-width: 730px) {
   .top-right { gap: 4px; }
   .window-controls button { width: 38px; flex-basis: 38px; }

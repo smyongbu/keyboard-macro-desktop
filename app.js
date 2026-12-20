@@ -574,6 +574,10 @@ $('test-output').onkeydown = event => {
    if (event.repeat) return;
    const key = m.behavior + ':' + m.trigger.toLowerCase();
    const count = executionCount(m);
+   if (behaviorOption(m) === 'once' && count > 0 && activeTest?.key === key) {
+     stopTestRepeat();
+     return;
+   }
    if (m.recording) recorder.preview(key, count);
    else if (usesPlayback(m)) startPlaybackPreview(key, m, count);
    else if (m.behavior === 'latch') startTestHoldLast(key, m.steps);
@@ -598,6 +602,32 @@ $('dialog-form').onsubmit=e=>{e.preventDefault();const value=$('dialog-input').v
 const sendWindowCommand=command=>{if(desktopBridge) window.chrome.webview.postMessage(command);},topBar=document.querySelector('.top');
 $('window-minimize').onclick=()=>sendWindowCommand('minimize');$('window-close').onclick=()=>sendWindowCommand('close');
 topBar.addEventListener('mousedown',event=>{if(event.button===0&&!event.target.closest('button,input,label,.profile-picker'))sendWindowCommand('drag');});
+if (desktopBridge) {
+  const root = document.documentElement;
+  const edgeWidth = 8;
+  let activeResizeDirection = '';
+  const resizeDirection = ({clientX:x, clientY:y}) => {
+    const horizontal = x < edgeWidth ? 'w' : '';
+    const vertical = y < edgeWidth ? 'n' : '';
+    return vertical + horizontal;
+  };
+  const showResizeCursor = direction => {
+    if (direction === activeResizeDirection) return;
+    activeResizeDirection = direction;
+    root.classList.toggle('over-resize-edge', Boolean(direction));
+    root.style.setProperty('--window-resize-cursor', direction ? direction + '-resize' : '');
+  };
+  window.addEventListener('mousemove', event => showResizeCursor(resizeDirection(event)), true);
+  document.addEventListener('mouseleave', () => showResizeCursor(''));
+  window.addEventListener('mousedown', event => {
+    if (event.button !== 0) return;
+    const direction = resizeDirection(event);
+    if (!direction) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    sendWindowCommand('resize:' + direction);
+  }, true);
+}
 if(desktopBridge)window.chrome.webview.addEventListener('message',event=>{const data=event.data;
  if(data?.type==='macro-toggle-result'&&ready){
    macroEnabled=!!data.enabled;

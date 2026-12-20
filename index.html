@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"><title>按键助手</title><link rel="stylesheet" href="style.css?v=22"><link rel="stylesheet" href="sidebar.css?v=102"><link rel="stylesheet" href="window.css?v=4"><link rel="stylesheet" href="fonts.css?v=2"><link rel="stylesheet" href="recorder.css?v=43"><script src="recorder.js?v=50" defer></script><script src="app.js?v=121" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"><title>按键助手</title><link rel="stylesheet" href="style.css?v=22"><link rel="stylesheet" href="sidebar.css?v=102"><link rel="stylesheet" href="window.css?v=5"><link rel="stylesheet" href="fonts.css?v=2"><link rel="stylesheet" href="recorder.css?v=48"><script src="recorder.js?v=59" defer></script><script src="app.js?v=124" defer></script></head>
 <body>
 <div class="app">
  <header class="top"><div class="brand"><strong>按键助手</strong></div><div class="profile-picker"><div id="profile-current" class="profile-current"><button id="profile" type="button" aria-label="当前配置，点击展开列表" title="展开配置列表"><span id="profile-label"></span></button><button id="profile-toggle" type="button" aria-label="展开配置列表" aria-haspopup="menu" aria-expanded="false"><svg class="profile-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m6 4 4 4-4 4"/></svg></button></div><form id="profile-rename-form" class="profile-inline-rename" hidden><input id="profile-rename-input" type="text" aria-label="配置名称" required><button type="submit">确定</button></form><div id="profile-menu" class="profile-menu" role="menu" hidden></div></div><div class="top-actions"><label class="name-toggle global-name-toggle"><span>显示名称</span><input id="show-macro-names" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span></label><label id="enable-macros-control" class="name-toggle global-name-toggle" title="仅桌面软件可用"><span>启用宏</span><input id="enable-macros" type="checkbox" disabled><span class="toggle-track" aria-hidden="true"></span></label></div><button type="button" id="shortcut-settings" class="text">设置</button><div class="top-right"><div class="window-controls" aria-label="窗口控制"><button id="window-minimize" type="button" aria-label="最小化"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6.5h10"/></svg></button><button id="window-close" class="window-close" type="button" aria-label="关闭"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg></button></div></div></header>
@@ -22,20 +22,19 @@
       <div id="record-playback-devices" class="device-row" hidden role="group" aria-label="回放设备">
        <span>回放设备</span>
        <label><input type="checkbox" id="play-keyboard">键盘<span id="keyboard-count"></span></label>
-       <label><input type="checkbox" id="play-mouse">鼠标</label>
-       <div id="mouse-position-setting" hidden>
-        <label for="mouse-position-mode">鼠标定位</label>
-        <select id="mouse-position-mode" title="仅影响桌面版触发宏时的鼠标位置">
+       <div class="mouse-playback-control">
+        <label><input type="checkbox" id="play-mouse">鼠标</label>
+        <select id="mouse-position-mode" hidden aria-label="鼠标回放方式" title="仅影响桌面版触发宏时的鼠标位置">
          <option value="absolute">屏幕坐标</option>
-         <option value="relative">相对轨迹</option>
+         <option value="relative">鼠标轨迹</option>
         </select>
        </div>
       </div>
       <div class="record-actions">
        <button type="button" class="text" id="record-again" hidden>重新录制</button>
        <button type="button" id="record-cancel" hidden>取消</button>
-       <select id="record-start-key" aria-label="开始录制快捷键" title="开始录制快捷键，仅在录制准备页生效" hidden>
-        <option value="">录制快捷键</option>
+       <select id="record-start-key" aria-label="快捷键" title="开始和停止录制的快捷键" hidden>
+        <option value="">快捷键</option>
        </select>
        <button type="button" id="record-start" class="primary">开始录制</button>
        <button type="button" id="record-stop" hidden>停止录制</button>
@@ -68,8 +67,11 @@
          <button type="button" id="time-trim-head" class="time-trim" disabled>开头</button>
          <button type="button" id="time-trim-tail" class="time-trim" disabled>结尾</button>
         </div>
-        <label class="time-speed-field"><input id="time-speed" type="number" inputmode="decimal" step="any" value="1" aria-label="预览速度（倍）" title="输入预览倍速"><span aria-hidden="true">倍速</span></label>
-        <button type="button" id="record-save" class="primary" disabled>保存</button>
+        <div class="time-settings">
+         <label class="time-loop-gap-field"><span>循环间隔</span><input id="time-loop-gap" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{1,4}" value="0" required aria-label="循环间隔（毫秒）"><span aria-hidden="true">毫秒</span></label>
+         <label class="time-speed-field"><input id="time-speed" type="text" inputmode="numeric" maxlength="2" pattern="0?[1-9]|[1-9][0-9]" value="1" required aria-label="回放倍速" title="输入回放倍速，保存后用于触发宏"><span aria-hidden="true">倍速</span></label>
+         <button type="button" id="record-save" class="primary" disabled>保存</button>
+        </div>
        </div>
       </div>
      </div>

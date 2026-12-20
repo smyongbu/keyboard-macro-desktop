@@ -7,6 +7,7 @@ function createMacroRecorder() {
   for (let index = 1; index <= 12; index++) startKey.add(new Option('F' + index));
   startKey.onchange = () => {
     recordStartKey = startKey.value;
+    $('record-message').textContent = '';
     updateSetup();
     queueSave(false);
   };
@@ -20,6 +21,8 @@ function createMacroRecorder() {
   const pendingEdits = new WeakMap();
   let timeline;
   let startedAt, clock, bridgeTimeout, lastPoint;
+  let stopKeyHeld = false;
+  let shortcutVersion = 0;
   let events = [];
   let recordedOtherCount = 0, recordedMovement = false;
   const held = new Map();
@@ -83,6 +86,25 @@ function createMacroRecorder() {
   function refreshEditor(data) {
     const reviewing = phase === 'review';
     $('record-save').disabled = !draft;
+    speed.value = data.speed ?? 1;
+    speed.oninput = () => {
+      const value = Number(speed.value);
+      if (!speed.validity.valid || value < 1 || value === (data.speed ?? 1)) return;
+      data.speed = value;
+      markDraft(data);
+      $('record-save').disabled = false;
+    };
+    speed.onblur = () => { speed.value = data.speed ?? 1; };
+    const loopGap = $('time-loop-gap');
+    loopGap.value = data.loopGapMs ?? 0;
+    loopGap.oninput = () => {
+      const value = Number(loopGap.value);
+      if (!loopGap.validity.valid || value === (data.loopGapMs ?? 0)) return;
+      data.loopGapMs = value;
+      markDraft(data);
+      $('record-save').disabled = false;
+    };
+    loopGap.onblur = () => { loopGap.value = data.loopGapMs ?? 0; };
     const actions = actionsOf(data.events);
     const seconds = (data.events.at(-1).at - replayOrigin(data, data.events) + (data.tailMs ?? 0)) / 1000;
     const head = data.events[0].at, tail = data.tailMs ?? 0;
@@ -118,7 +140,7 @@ function createMacroRecorder() {
       };
     }
     const mouseMode = $('mouse-position-mode');
-    $('mouse-position-setting').hidden = webExperience || !data.mouse || $('play-mouse').disabled;
+    mouseMode.hidden = webExperience || !data.mouse || $('play-mouse').disabled;
     mouseMode.value = data.mouseMode === 'relative' ? 'relative' : 'absolute';
     mouseMode.onchange = () => {
       data.mouseMode = mouseMode.value;
@@ -130,11 +152,15 @@ function createMacroRecorder() {
     timeline = createTimeline(data, actions, enabledEvents(data));
   }
 
+  function markDraft(data) {
+    draft = data;
+    if (phase === 'saved') pendingEdits.set(target, draft);
+  }
+
   function edited(data) {
     stopTestRepeat();
     $('record-message').textContent = '';
-    draft = data;
-    if (phase === 'saved') pendingEdits.set(target, draft);
+    markDraft(data);
     refreshEditor(data);
   }
 
@@ -415,10 +441,18 @@ function createMacroRecorder() {
 
   const pathCanvas = $('motion-path');
   window.addEventListener('resize', () => timeline?.resizePath());
-  document.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.key !== 'Escape' || !timeline?.hasPath() || document.querySelector('dialog[open], #motion-dialog:popover-open')) return;
+  function dismissMousePath() {
     if (activeTest?.key === 'timeline') stopTestRepeat();
     else timeline?.clearPath();
+  }
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.key !== 'Escape' || !timeline?.hasPath() || document.querySelector('dialog[open], #motion-dialog:popover-open')) return;
+    dismissMousePath();
+  });
+  window.addEventListener('blur', dismissMousePath);
+  window.addEventListener('pagehide', dismissMousePath);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) dismissMousePath();
   });
 
   function createDesktopMousePath(events) {
@@ -573,7 +607,7 @@ function createMacroRecorder() {
         highlightMarks();
       }
     }
-    let position = 0, index = 0, frame;
+    let position = 0, index = 0, frame, pathTimeout;
     const downUntil = new Map(), releases = new Map();
     seek.max = Math.max(1, duration);
     seek.disabled = !duration;
@@ -613,21 +647,24 @@ function createMacroRecorder() {
     function stop() {
       cancelAnimationFrame(frame);
       play.classList.remove('playing');
-      if (speed.disabled) {
-        speed.value = speed.dataset.previous;
-        speed.disabled = false;
-      }
+      speed.disabled = false;
       play.textContent = position >= duration ? '重播' : position ? '继续' : '播放';
+    }
+
+    function clearPath() {
+      clearTimeout(pathTimeout);
+      path.reset();
     }
 
     function cancel() {
       resetKeys();
       setPosition(0);
-      path.reset();
+      clearPath();
       stop();
     }
 
     function jump(ms) {
+      clearTimeout(pathTimeout);
       if (activeTest?.cancel === cancel) {
         cancelAnimationFrame(frame);
         activeTest = null;
@@ -647,6 +684,7 @@ function createMacroRecorder() {
         if (isRelease(event)) down.delete(identity(event));
       }
       path.flush();
+      if (path.visible()) pathTimeout = setTimeout(clearPath, 2000);
       for (const id of down) caps.get(id).classList.add('pressed');
       stop();
     }
@@ -657,17 +695,14 @@ function createMacroRecorder() {
       const lastPress = key.startsWith('latch:') ? events.findLast(isPress) : null;
       let holdingLast = false;
       stopTestRepeat();
+      clearTimeout(pathTimeout);
       if (testing || position >= duration || !position) {
         resetKeys();
-        path.reset();
+        clearPath();
         index = 0;
         setPosition(0);
       }
-      if (testing) {
-        speed.dataset.previous = speed.value;
-        speed.value = '1';
-        speed.disabled = true;
-      }
+      speed.disabled = testing;
       play.textContent = '暂停';
       play.classList.add('playing');
       const state = {key, stoppable:limit === 0, cancel};
@@ -676,8 +711,7 @@ function createMacroRecorder() {
       function tick() {
         if (activeTest !== state) return;
         const now = performance.now();
-        const multiplier = speed.valueAsNumber;
-        const rate = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
+        const rate = data.speed ?? 1;
         elapsed += (now - previous) * rate;
         previous = now;
         setPosition(Math.min(duration, Math.floor(elapsed)));
@@ -695,7 +729,7 @@ function createMacroRecorder() {
         if (output) insertTestText(output);
         if (position === duration && (!loop || remaining === 1)) {
           if (holdingLast) return;
-          path.reset();
+          clearPath();
           activeTest = null;
           stop();
           return;
@@ -722,7 +756,7 @@ function createMacroRecorder() {
       else start('timeline');
     };
     seek.oninput = () => jump(seek.valueAsNumber);
-    return {start, draw, resetKeys, resizePath:path.resize, clearPath:path.reset, hasPath:path.visible};
+    return {start, draw, resetKeys, resizePath:path.resize, clearPath, hasPath:path.visible};
   }
 
   function preview(key, limit) {
@@ -752,6 +786,7 @@ function createMacroRecorder() {
   }
 
   function showPhase(next, message = '') {
+    if (desktopBridge && phase === 'setup' && next !== 'setup' && next !== 'starting') setDesktopShortcut(0);
     stopTestRepeat();
     timeline?.resetKeys();
     timeline?.clearPath();
@@ -802,10 +837,25 @@ function createMacroRecorder() {
     $('record-help').hidden = saved || review;
     $('record-message').textContent = message;
     if (setupPage) updateSetup();
-    if (active) $('record-help').textContent = '按 Esc 停止录制。';
+    if (active) {
+      $('record-stop').textContent = recordStartKey ? '停止录制 (' + recordStartKey + ')' : '停止录制';
+      $('record-help').textContent = recordStartKey
+        ? '点击「停止录制」或按 ' + recordStartKey + ' 停止。'
+        : '点击「停止录制」结束本次录制。';
+    }
     if (saved || review) {
       refreshEditor(draft ?? structuredClone(target.recording));
     }
+  }
+
+  const shortcutNumber = () => Number(recordStartKey.slice(1));
+
+  function setDesktopShortcut(key) {
+    send('record-shortcut', {key, version:++shortcutVersion});
+  }
+
+  function canStartFromShortcut() {
+    return phase === 'setup' && !recording && !document.querySelector('dialog[open]') && !$('record-start').disabled;
   }
 
   function updateSetup() {
@@ -813,8 +863,15 @@ function createMacroRecorder() {
     $('record-start').disabled = !keys && !mouse;
     startKey.value = recordStartKey;
     $('record-start').textContent = recordStartKey ? '开始录制 (' + recordStartKey + ')' : '开始录制';
-    const help = desktopBridge ? '开始后切到目标窗口操作，按 Esc 停止。' : '开始后在网页录制区内操作，按 Esc 停止。';
-    $('record-help').textContent = keys || mouse ? help : '请至少选择一种录制设备。';
+    const canRecord = keys || mouse;
+    if (desktopBridge) setDesktopShortcut(canRecord ? shortcutNumber() : 0);
+    const locationHint = desktopBridge ? '开始后切到目标窗口操作' : '开始后在网页录制区内操作';
+    const help = desktopBridge && recordStartKey
+      ? '切到目标窗口后，按 ' + recordStartKey + ' 开始或停止录制。'
+      : locationHint + (recordStartKey
+        ? '，点击「停止录制」或按 ' + recordStartKey + ' 停止。'
+        : '，点击「停止录制」结束。');
+    $('record-help').textContent = canRecord ? help : '请至少选择一种录制设备。';
   }
 
   function setup() {
@@ -848,6 +905,8 @@ function createMacroRecorder() {
     }
     draft = {preserveStart:true, keyboard:source.some(isKey), mouse:source.some(event => !isKey(event)), events:source};
     if (target.recording.mouseMode === 'relative') draft.mouseMode = 'relative';
+    if (target.recording.speed !== undefined) draft.speed = target.recording.speed;
+    if (target.recording.loopGapMs !== undefined) draft.loopGapMs = target.recording.loopGapMs;
     if (Number.isFinite(endedAt) && endedAt > source.at(-1).at) {
       draft.tailMs = endedAt - source.at(-1).at;
     }
@@ -865,9 +924,8 @@ function createMacroRecorder() {
     }
     pendingEdits.delete(target);
     draft = null;
-    showPhase('saved');
+    showPhase('saved', reason);
     render();
-    if (reason) toast(reason);
   }
 
   function startClock() {
@@ -925,15 +983,19 @@ function createMacroRecorder() {
     send(type, fields);
   }
 
-  function start() {
+  function start(version = 0) {
     stopRecording();
     stopTestRepeat();
     events = [];
     held.clear();
     lastPoint = null;
+    stopKeyHeld = false;
     if (!desktopBridge) return startClock();
     showPhase('starting');
-    requestDesktop('record-start', {keyboard:$('capture-keyboard').checked, mouse:$('capture-mouse').checked});
+    requestDesktop('record-start', {
+      keyboard:$('capture-keyboard').checked, mouse:$('capture-mouse').checked,
+      shortcut:shortcutNumber(), version
+    });
   }
 
   function stop(reason = '') {
@@ -953,9 +1015,16 @@ function createMacroRecorder() {
 
   if (desktopBridge) {
     window.chrome.webview.addEventListener('message', ({data}) => {
+      if (data?.type === 'record-shortcut-pressed') {
+        if (data.version === shortcutVersion && canStartFromShortcut()) start(data.version);
+        return;
+      }
+      if (data?.type === 'record-shortcut-error') {
+        if (phase === 'setup' && data.version === shortcutVersion) $('record-message').textContent = data.message;
+        return;
+      }
       if (data?.type === 'mouse-trail-error') {
-        if (activeTest?.key === 'timeline') stopTestRepeat();
-        else timeline?.clearPath();
+        dismissMousePath();
         toast('无法绘制屏幕轨迹，请查看错误日志。');
         return;
       }
@@ -1008,20 +1077,22 @@ function createMacroRecorder() {
   }
 
   function captureKey(event) {
-    if (phase === 'setup' && !webExperience && recordStartKey && event.key === recordStartKey &&
-        !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey &&
-        !recording && !document.querySelector('dialog[open]') && !$('record-start').disabled) {
+    const modified = event.ctrlKey || event.altKey || event.shiftKey || event.metaKey;
+    const shortcut = !webExperience && recordStartKey && event.key === recordStartKey;
+    const down = event.type === 'keydown';
+    if (!desktopBridge && shortcut && !event.defaultPrevented && !modified && canStartFromShortcut()) {
       event.preventDefault();
       event.stopPropagation();
       // 等启动键松开再开启录制，避免该键进入录制结果。
-      if (event.type === 'keyup') start();
+      if (!down) start();
       return;
     }
     if (phase !== 'live') return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === 'Escape') {
-      if (event.type === 'keydown') stop();
+    if (!desktopBridge && shortcut && (stopKeyHeld || (down && !event.repeat && !modified))) {
+      stopKeyHeld = down;
+      if (!down) stop();
       return;
     }
     if (desktopBridge || event.repeat || !$('capture-keyboard').checked) return;
@@ -1068,8 +1139,8 @@ function createMacroRecorder() {
     }
   };
   $('record-cancel').onclick = cancel;
-  $('record-start').onclick = start;
+  $('record-start').onclick = () => start();
   $('record-stop').onclick = () => stop();
-  $('record-save').onclick = () => { if (draft) save('录制动作已保存。'); };
+  $('record-save').onclick = () => { if (draft) save(); };
   return {renderPage, summary, preview};
 }

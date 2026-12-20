@@ -93,10 +93,23 @@
   padding: 0;
   accent-color: var(--green);
 }
-#mouse-position-setting { display: flex; align-items: center; gap: 7px; }
-#mouse-position-setting[hidden] { display: none; }
-#mouse-position-setting label { padding: 0; border: 0; cursor: default; }
-#mouse-position-mode { min-height: 32px; padding: 3px 7px; font-size: 13px; }
+.mouse-playback-control {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.mouse-playback-control:has(#play-mouse:checked) { background: var(--soft); border-color: #a5c9b8; color: #155c45; }
+.mouse-playback-control > label { border: 0; }
+#mouse-position-mode {
+  min-height: 0;
+  padding: 3px 7px;
+  border: 0;
+  border-left: 1px solid #a5c9b8;
+  border-radius: 0 5px 5px 0;
+  background: transparent;
+  font-size: 13px;
+}
 #record-setup label { min-height: 36px; padding-inline: 16px; }
 .live-stats { font-size: 13px; color: var(--muted); }
 #record-clock { font-size: 17px; font-variant-numeric: tabular-nums; color: #972f28; }
@@ -363,8 +376,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin: 8px 14px 12px;
+  gap: 5px;
+  margin: 8px 12px 12px;
   font-size: 12px;
   color: var(--muted);
 }
@@ -372,8 +385,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 10px;
+  gap: 5px;
+  padding: 0 8px;
   min-height: 29px;
   color: var(--green);
   border-color: #c7dace;
@@ -391,12 +404,16 @@
   background: linear-gradient(to right, currentColor 33%, transparent 33% 67%, currentColor 67%);
 }
 #time-current { color: #253b31; }
-.time-trim-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.time-controls .time-trim { min-height: 29px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
-#record-save { min-height: 29px; padding: 0 10px; white-space: nowrap; }
-.time-speed-field { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
-.time-speed-field #time-speed { width: 48px; min-height: 29px; padding: 2px 5px; font-size: 12px; appearance: textfield; }
-#time-speed::-webkit-inner-spin-button, #time-speed::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.time-trim-group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.time-controls .time-trim { min-height: 29px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+.time-settings { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+#record-save { min-height: 29px; padding: 0 8px; white-space: nowrap; }
+.time-speed-field, .time-loop-gap-field { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+#time-speed, #time-loop-gap { min-height: 29px; padding: 2px 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#time-speed { width: calc(2ch + 11px); }
+#time-loop-gap { width: calc(4ch + 11px); }
+#time-speed:invalid { width: calc(4ch + 11px); }
+#time-loop-gap:invalid { width: calc(5ch + 11px); }
 @media (max-width: 650px) {
   .time-controls { flex-wrap: wrap; margin-inline: 9px; gap: 6px; }
   #motion-keys { gap: 10px; }
@@ -423,7 +440,9 @@
   font-size: 12px;
 }
 #motion-time::-webkit-inner-spin-button, #motion-time::-webkit-outer-spin-button,
-#motion-duration::-webkit-inner-spin-button, #motion-duration::-webkit-outer-spin-button {
+#motion-duration::-webkit-inner-spin-button, #motion-duration::-webkit-outer-spin-button,
+#motion-x::-webkit-inner-spin-button, #motion-x::-webkit-outer-spin-button,
+#motion-y::-webkit-inner-spin-button, #motion-y::-webkit-outer-spin-button {
   appearance: none;
   margin: 0;
 }
@@ -436,6 +455,11 @@
 .motion-values > span { white-space: nowrap; }
 .motion-values { display: flex; align-items: center; gap: 8px; }
 #motion-form input[type=number] { width: 100%; flex: 1; }
+#motion-form :is(#motion-x, #motion-y) {
+  appearance: textfield;
+  font-variant-numeric: tabular-nums;
+  min-width: calc(5ch + 12px);
+}
 #motion-key { cursor: pointer; }
 #motion-key:focus { background: var(--soft); }
 @media(max-width: 800px) {

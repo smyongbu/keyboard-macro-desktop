@@ -24,6 +24,7 @@ inline void TestRecording(Logger& logger) {
     recording["events"] = Json::array();
     Require(profile("once").macros.empty(), "待录制宏不应占用触发键");
     recording = complete;
+    Require(profile("hold", 2).macros.front().loopGapMs == 0, "已有录制应默认不增加循环间隔");
     Require(DesktopCoordinate(-1920, -1920, 3840) < 20 && DesktopCoordinate(1919, -1920, 3840) > 65515,
             "多显示器坐标映射错误");
     recording["mouse"] = false;
@@ -37,6 +38,24 @@ inline void TestRecording(Logger& logger) {
             "仅鼠标回放时序错误");
     recording["preserveStart"] = true;
     Require(ParseRecording(recording).front().delay == 1202, "新录制应保留首个生效动作前的等待");
+    auto scaled = complete;
+    scaled["preserveStart"] = true;
+    scaled["speed"] = 2.0;
+    scaled["tailMs"] = 6;
+    const auto fast = ParseRecording(scaled);
+    const auto elapsed = [](const std::vector<PlaybackEvent>& events) {
+        long long total = 0;
+        for (const auto& event : events) total += event.delay;
+        return total;
+    };
+    Require(fast.front().delay == 600 && fast.back().delay == 3 && elapsed(fast) == 608,
+            "加速回放未缩放等待时间或累计时间发生偏差");
+    scaled["speed"] = 0.5;
+    const auto slow = ParseRecording(scaled);
+    Require(slow.front().delay == 2400 && slow.back().delay == 12 && elapsed(slow) == 2432,
+            "减速回放时序错误");
+    scaled["preserveStart"] = false;
+    Require(elapsed(ParseRecording(scaled)) == 32, "旧录制倍速未以首个动作作为起点");
     recording.erase("preserveStart");
     recording["keyboard"] = true;
     auto invalid = recording;
@@ -46,6 +65,7 @@ inline void TestRecording(Logger& logger) {
     Require(rejected, "无效鼠标按键未拒绝");
 
     std::vector<DWORD> keyboard;
+    std::vector<long long> keyTimes;
     std::vector<MOUSEINPUT> mouse;
     std::atomic<bool> buttonHeld{false};
     const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -54,6 +74,7 @@ inline void TestRecording(Logger& logger) {
     Engine engine(logger, nullptr, true, [&](BYTE key, BYTE, DWORD flags) {
         Require(key == VK_RCONTROL, "未使用录制虚拟键");
         keyboard.push_back(flags);
+        keyTimes.push_back(Qpc());
     }, [](const std::wstring&) { return true; }, [&](const MOUSEINPUT& input) {
         mouse.push_back(input);
         if (input.dwFlags & MOUSEEVENTF_XDOWN) buttonHeld.store(true);
@@ -77,12 +98,18 @@ inline void TestRecording(Logger& logger) {
             (mouse[4].dwFlags & MOUSEEVENTF_XUP), "录制移动、侧键或滚轮回放错误");
 
     keyboard.clear();
+    keyTimes.clear();
     mouse.clear();
+    recording["loopGapMs"] = 55;
     engine.Apply(true, profile("hold", 3));
     engine.Input(VK_F8, true);
     engine.Input(VK_F8, false);
     wait();
     Require(keyboard.size() == 6 && mouse.size() == 15, "录制宏未按设置完成三轮");
+    Require(Milliseconds(keyTimes[2] - keyTimes[1]) >= 54 &&
+            Milliseconds(keyTimes[4] - keyTimes[3]) >= 54,
+            "录制宏未按设置等待下一轮");
+    recording.erase("loopGapMs");
 
     recording["mouseMode"] = "relative";
     recording["events"][2]["x"] = 25;
@@ -103,6 +130,25 @@ inline void TestRecording(Logger& logger) {
 
     recording["events"].erase(recording["events"].begin() + 3, recording["events"].end());
     recording["events"].push_back({{"action","up"},{"key","Ctrl"},{"vk",163},{"at",90100}});
+    for (const auto* behavior : {"once", "hold"}) {
+        mouse.clear();
+        keyboard.clear();
+        buttonHeld.store(false);
+        engine.Apply(true, profile(behavior, 3));
+        engine.Input(VK_F8, true);
+        for (int i = 0; i < 500 && !buttonHeld.load(); ++i) Sleep(2);
+        Require(buttonHeld.load(), "按下执行未开始录制回放");
+        engine.Input(VK_F8, true); // 系统自动重复不算第二次按键。
+        for (int i = 0; i < 10; ++i) Sleep(2);
+        Require(engine.Jobs() == 1, "长按触发键时自动重复取消了宏");
+        engine.Input(VK_F8, false);
+        engine.Input(VK_F8, true);
+        engine.Input(VK_F8, false);
+        wait();
+        Require(keyboard.size() == 2 && (keyboard.back() & KEYEVENTF_KEYUP) &&
+                mouse.size() == 3 && mouse.back().dwFlags == MOUSEEVENTF_XUP,
+                "再次按下触发键未停止并释放键鼠");
+    }
     for (bool changeDevice : {false, true}) {
         mouse.clear();
         keyboard.clear();

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -158,7 +159,7 @@ inline bool IsMouseAction(KeyAction action) {
 struct PlaybackEvent {
     KeyAction action;
     unsigned key; // 键盘虚拟键码，或鼠标的 DOM button 编号。
-    int delay;
+    long long delay;
     int x = 0, y = 0, delta = 0;
     bool operator==(const PlaybackEvent& other) const {
         return action == other.action && key == other.key && delay == other.delay &&
@@ -177,6 +178,7 @@ struct Macro {
     // 触发时仅复制引用，避免在低级键盘钩子里复制整段鼠标轨迹。
     std::shared_ptr<const std::vector<PlaybackEvent>> recording;
     bool relativeMouse = false;
+    int loopGapMs = 0;
 };
 struct Profile { std::wstring program; std::vector<Macro> macros; };
 inline int RecordingNumber(const Json& event, const char* field, int minimum = INT_MIN, int maximum = INT_MAX) {
@@ -192,7 +194,11 @@ inline std::vector<PlaybackEvent> ParseRecording(const Json& recording) {
     const bool preserveStart = recording.value("preserveStart", false);
     const bool keyboard = recording.value("keyboard", true);
     const bool mouse = recording.value("mouse", true);
-    int previous = 0;
+    const double speed = recording.value("speed", 1.0);
+    if (!std::isfinite(speed) || speed < 0.01 || speed > 100)
+        throw std::runtime_error("录制倍速需在 0.01 至 100 之间");
+    int previous = 0, origin = 0;
+    long long scheduledTime = 0;
     std::vector<PlaybackEvent> result;
     result.reserve(events.size());
     for (const auto& source : events) {
@@ -201,7 +207,11 @@ inline std::vector<PlaybackEvent> ParseRecording(const Json& recording) {
         if (isKey ? !keyboard : !mouse) continue;
         // 新录制从开始计时，旧录制保留从首个生效动作起算的规则。
         const int at = RecordingNumber(source, "at", previous);
-        PlaybackEvent event{KeyAction::Move, 0, result.empty() && !preserveStart ? 0 : at - previous};
+        if (result.empty() && !preserveStart) origin = at;
+        // 先缩放绝对时间，再计算间隔，避免连续短动作逐段舍入产生偏差。
+        const auto nextTime = std::llround((at - origin) / speed);
+        PlaybackEvent event{KeyAction::Move, 0, nextTime - scheduledTime};
+        scheduledTime = nextTime;
         previous = at;
         if (isKey) {
             event.action = action == "down" ? KeyAction::Down : KeyAction::Up;
@@ -225,8 +235,8 @@ inline std::vector<PlaybackEvent> ParseRecording(const Json& recording) {
     if (result.empty()) throw std::runtime_error("请至少选择一种有动作的回放设备");
     if (recording.contains("tailMs")) {
         const int tail = RecordingNumber(recording, "tailMs", 0, 300000);
-        for (int remaining = tail; remaining > 0; remaining -= 60000)
-            result.push_back({KeyAction::Wait, 0, std::min(remaining, 60000)});
+        const auto endTime = std::llround((static_cast<long long>(previous) - origin + tail) / speed);
+        if (endTime > scheduledTime) result.push_back({KeyAction::Wait, 0, endTime - scheduledTime});
     }
     return result;
 }
@@ -262,6 +272,8 @@ inline Profile ParseProfile(const Json& data) {
             if (events.is_array() && events.empty()) continue;
             macro.recording = std::make_shared<const std::vector<PlaybackEvent>>(ParseRecording(recording));
             macro.relativeMouse = recording.value("mouseMode", std::string{}) == "relative";
+            if (recording.contains("loopGapMs"))
+                macro.loopGapMs = RecordingNumber(recording, "loopGapMs", 0, 60000);
         } else if (data.value("playbackMode", std::string{}) == "quickInput" && item.contains("playback")) {
             const auto& events = item.at("playback");
             if (!events.is_array() || events.size() > 60000) throw std::runtime_error("键盘动作数量无效");
