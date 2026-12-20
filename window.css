@@ -66,6 +66,9 @@
   pointer-events: none;
 }
 
+html[data-web-experience] :is(.top-right, .program-scope-row, #enable-macros-control,
+  #macro-enabled-control, #shortcut-key-row, .settings-tray-hint) { display: none; }
+
 html.preview-host .app {
   display: flex;
   flex-direction: column;

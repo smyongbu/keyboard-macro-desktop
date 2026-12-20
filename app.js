@@ -1,10 +1,14 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const params = new URLSearchParams(location.search), demo = params.get('dev') === '1', desktop = params.get('desktop') === '1';
+const webExperience = document.documentElement.hasAttribute('data-web-experience');
+const params = new URLSearchParams(location.search);
+const demo = params.get('dev') === '1' || webExperience;
+const desktop = !webExperience && params.get('desktop') === '1';
 document.documentElement.classList.toggle('desktop-host',desktop);
-document.documentElement.classList.toggle('preview-host', demo && !desktop);
+document.documentElement.classList.toggle('preview-host', demo && !desktop && !webExperience);
 let nextId=10, selectedProfile=1, selectedMacro=1, sequenceAdvanced=false, recording=null, dialogAction=null, dialogRequiresValue=true, toastTimer, saveTimer, showMacroNames=true, profileMenuAction=null, activeTest=null, ready=false, macroEnabled=true;
 let defaultHold = 50, defaultGap = 30;
+let recordStartKey = '';
 const makeSteps=(text,hold=defaultHold,gap=defaultGap)=>Array.from(text).map(key=>({key,hold,gap}));
 const makeMacro=(name='新建宏 1')=>({id:nextId++,name,enabled:true,trigger:'',behavior:'once',text:'',hold:defaultHold,gap:defaultGap,steps:[]});
 let profiles=demo?[{id:1,name:'日常使用',program:'',macros:[{...makeMacro('快捷按键'),id:1,text:'e4;.,y',steps:makeSteps('e4;.,y')}]},{id:2,name:'游戏配置',program:'game.exe',macros:[{...makeMacro('连招示例'),id:3,text:"./.FFFS,.464'[]",steps:makeSteps("./.FFFS,.464'[]"),trigger:'Alt + Q'}]}]:[{id:1,name:'默认配置',program:'',macros:[]}];
@@ -23,7 +27,7 @@ function statePayload() {
   const draftSelected = isNewEmptyMacro(macro());
   return {profiles:profiles.map(savedProfile), selectedProfile,
     selectedMacro:draftSelected ? newMacroDraft.previousId : selectedMacro,
-    showMacroNames, macroEnabled, defaultHold, defaultGap};
+    showMacroNames, macroEnabled, defaultHold, defaultGap, recordStartKey};
 }
 function discardEmptyMacro() {
   const pending = newMacroDraft;
@@ -62,9 +66,11 @@ function macroKeySummary(item){
  if(usesPlayback(item))return item.playback.slice(0,6).map(describeEvent).join(' · ') + (item.playback.length>6?' …':'');return item.steps.length?item.steps.map(step=>sequenceKeyLabel(step.key)).join(' '):'未添加按键';}
 const desktopBridge=desktop&&!!window.chrome?.webview;
 function sendMacroState(){if(!desktopBridge)return;window.chrome.webview.postMessage(JSON.stringify({type:'macro-state',enabled:macroEnabled,profile:savedProfile(profile())}));}
-const mousePathDemo = demo && params.get('sample') === 'mouse-path';
-const previewStateKey = mousePathDemo ? 'key-assistant.dev.mouse-path' : 'key-assistant.dev.state';
-const mousePathSampleId = 1;
+const mousePathDemo = demo && !webExperience && params.get('sample') === 'mouse-path';
+const previewStateKey = webExperience ? 'key-assistant.bilibili-toy.v1'
+  : mousePathDemo ? 'key-assistant.dev.mouse-path' : 'key-assistant.dev.state';
+const mousePathSampleId = webExperience ? 2 : 1;
+const canRestoreMouseSample = mousePathDemo || webExperience;
 function makeMousePathSample() {
   const sample = {...makeMacro('示例 · 鼠标轨迹'), id:mousePathSampleId};
   sample.recording = {preserveStart:true, keyboard:false, mouse:true, events:[
@@ -89,7 +95,11 @@ function makeMousePathSample() {
   return sample;
 }
 const hasMousePathSample = () => profiles.some(p => p.macros.some(item => item.id === mousePathSampleId));
-if (mousePathDemo) {
+if (webExperience) {
+  const keys = {...makeMacro('示例 · 按键序列'), id:1, text:'123', steps:makeSteps('123'), trigger:'G'};
+  profiles = [{id:1, name:'体验配置', program:'', macros:[keys, makeMousePathSample()]}];
+  macroEnabled = false;
+} else if (mousePathDemo) {
   profiles = [{id:1, name:'鼠标轨迹演示', program:'', macros:[makeMousePathSample()]}];
   macroEnabled = false;
 }
@@ -130,21 +140,28 @@ async function readState() {
   const response = await fetch('/api/state', {cache:'no-store'});
   if (response.ok) return (await response.json()).state;
 }
-async function loadState(){try{const saved=await readState();if(!saved||!Array.isArray(saved.profiles)||!saved.profiles.length)return;profiles=saved.profiles;profiles.forEach(item=>item.macros?.forEach(entry=>{if(typeof entry.enabled!=='boolean')entry.enabled=true;}));selectedProfile=profiles.some(item=>item.id===saved.selectedProfile)?saved.selectedProfile:profiles[0].id;const current=profile();selectedMacro=current.macros.some(item=>item.id===saved.selectedMacro)?saved.selectedMacro:current.macros[0]?.id;if(Number.isInteger(saved.defaultHold)&&saved.defaultHold>=1&&saved.defaultHold<=60000)defaultHold=saved.defaultHold;if(Number.isInteger(saved.defaultGap)&&saved.defaultGap>=0&&saved.defaultGap<=60000)defaultGap=saved.defaultGap;for(const item of profiles){item.inputMethod='keybd_event';}showMacroNames=saved.showMacroNames!==false;macroEnabled=saved.macroEnabled!==false;const ids=profiles.flatMap(item=>[item.id,...item.macros.map(entry=>entry.id)]).filter(Number.isFinite);nextId=Math.max(10,...ids)+1;}catch{toast('本地配置读取失败，已使用默认内容。');}}
+async function loadState(){try{const saved=await readState();if(!saved||!Array.isArray(saved.profiles)||!saved.profiles.length)return;profiles=saved.profiles;profiles.forEach(item=>item.macros?.forEach(entry=>{if(typeof entry.enabled!=='boolean')entry.enabled=true;}));selectedProfile=profiles.some(item=>item.id===saved.selectedProfile)?saved.selectedProfile:profiles[0].id;const current=profile();selectedMacro=current.macros.some(item=>item.id===saved.selectedMacro)?saved.selectedMacro:current.macros[0]?.id;if(Number.isInteger(saved.defaultHold)&&saved.defaultHold>=1&&saved.defaultHold<=60000)defaultHold=saved.defaultHold;if(Number.isInteger(saved.defaultGap)&&saved.defaultGap>=0&&saved.defaultGap<=60000)defaultGap=saved.defaultGap;for(const item of profiles){item.inputMethod='keybd_event';}recordStartKey=/^F(?:[1-9]|1[0-2])$/.test(saved.recordStartKey) ? saved.recordStartKey : '';showMacroNames=saved.showMacroNames!==false;macroEnabled=saved.macroEnabled!==false;const ids=profiles.flatMap(item=>[item.id,...item.macros.map(entry=>entry.id)]).filter(Number.isFinite);nextId=Math.max(10,...ids)+1;}catch{toast('本地配置读取失败，已使用默认内容。');}}
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2800);}
 function button(text,fn,cls=''){const b=document.createElement('button');b.type='button';b.textContent=text;b.className=cls;b.onclick=fn;return b;}
 function profileMenuEditor(){
  if(!profileMenuAction)return null;const form=document.createElement('form');form.className='profile-menu-editor';const input=document.createElement('input');input.type='text';input.setAttribute('aria-label','新配置名称');input.value='新配置';input.required=true;const confirm=button('确定',null,'profile-menu-confirm');confirm.type='submit';form.append(input,confirm);form.onsubmit=e=>{e.preventDefault();const name=input.value.trim();if(!name){input.focus();return;}const p={id:nextId++,name,program:'',macros:[]};profiles.push(p);selectedProfile=p.id;selectedMacro=null;profileMenuAction=null;closeProfileMenu();render();};queueMicrotask(()=>{input.focus();input.select();});return form;
 }
 function renderList(){
- $('restore-mouse-sample').hidden = !mousePathDemo || hasMousePathSample();
+ $('restore-mouse-sample').hidden = !canRestoreMouseSample || hasMousePathSample();
  $('profile-label').textContent=profile().name;const menuItems=profiles.map(p=>{const row=document.createElement('div');row.className='profile-option-row';row.setAttribute('role','none');const item=button(p.name,()=>selectProfile(p.id),'profile-option');item.setAttribute('role','menuitemradio');item.setAttribute('aria-checked',String(p.id===selectedProfile));const remove=button('×',e=>{e.stopPropagation();deleteProfile(p.id);},'profile-remove');remove.setAttribute('role','menuitem');remove.setAttribute('aria-label','删除配置 '+p.name);remove.title='删除配置 '+p.name;row.append(item,remove);return row;});if(profileMenuAction)menuItems.push(profileMenuEditor());else{
  const actions=document.createElement('div');actions.className='profile-menu-actions';
- for(const [id,label,action,cls] of [['add-profile','＋ 添加配置',addProfile,'profile-add'],['rename-profile','重命名当前配置',renameProfile,'']]){const item=button(label,e=>{e.stopPropagation();action();},'profile-option '+cls);item.id=id;item.setAttribute('role','menuitem');actions.append(item);}
+ const profileActions = [['add-profile','＋ 添加配置',addProfile,'profile-add']];
+ if (!webExperience) profileActions.push(['rename-profile','重命名当前配置',renameProfile,'']);
+ for(const [id,label,action,cls] of profileActions){const item=button(label,e=>{e.stopPropagation();action();},'profile-option '+cls);item.id=id;item.setAttribute('role','menuitem');actions.append(item);}
  menuItems.push(actions);
  }$('profile-menu').replaceChildren(...menuItems);$('profile-program').textContent=profile().program?(profile().programTitle?profile().programTitle+' · ':'')+profile().program:'未指定 · 全局生效';$('profile-program').title=profile().program?'点击更换当前配置的生效程序':'点击为当前配置选择生效程序';
  $('macro-count').textContent=profile().macros.length;$('macro-list').classList.toggle('compact-list',!showMacroNames);
- $('macro-list').replaceChildren(...profile().macros.map(m=>{const item=document.createElement('div');item.className=showMacroNames?'macro-item':'macro-item compact';item.setAttribute('aria-current',String(m.id===selectedMacro));const select=()=>{stopRecording();selectedMacro=m.id;render();};item.onclick=select;const label=document.createElement('span');label.className='label';if(showMacroNames){const name=document.createElement('input');name.className='macro-name-input';name.value=m.name;name.setAttribute('aria-label','宏名称');name.onclick=e=>e.stopPropagation();name.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();name.blur();}};name.oninput=()=>{m.name=name.value;queueSave();};name.onblur=()=>{const value=name.value.trim();if(value){m.name=value;name.value=value;}else{name.value=m.name||'未命名宏';m.name=name.value;}queueSave();};label.append(name);}const source=macroKeySummary(m),choose=button(source,select,'macro-select');choose.title=source;choose.onclick=e=>{e.stopPropagation();select();};label.append(choose);const trigger=document.createElement('span');trigger.className='macro-trigger';trigger.textContent=m.behavior==='repeat'?'连发':m.trigger||'未设置';trigger.title=m.behavior==='repeat'?'单键连发':m.trigger||'未设置触发键';trigger.setAttribute('aria-label','触发键 '+trigger.textContent);choose.setAttribute('aria-label','选择宏，已设置按键 '+source+'，触发键 '+trigger.textContent);item.append(label,trigger);return item;}));
+ $('macro-list').replaceChildren(...profile().macros.map(m=>{const item=document.createElement('div');item.className=showMacroNames?'macro-item':'macro-item compact';item.setAttribute('aria-current',String(m.id===selectedMacro));const select=()=>{stopRecording();selectedMacro=m.id;render();};item.onclick=select;const label=document.createElement('span');label.className='label';if(showMacroNames && webExperience){
+ const name=document.createElement('span');
+ name.className='macro-name-input';
+ name.textContent=m.name;
+ label.append(name);
+ }else if(showMacroNames){const name=document.createElement('input');name.className='macro-name-input';name.value=m.name;name.setAttribute('aria-label','宏名称');name.onclick=e=>e.stopPropagation();name.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();name.blur();}};name.oninput=()=>{m.name=name.value;queueSave();};name.onblur=()=>{const value=name.value.trim();if(value){m.name=value;name.value=value;}else{name.value=m.name||'未命名宏';m.name=name.value;}queueSave();};label.append(name);}const source=macroKeySummary(m),choose=button(source,select,'macro-select');choose.title=source;choose.onclick=e=>{e.stopPropagation();select();};label.append(choose);const trigger=document.createElement('span');trigger.className='macro-trigger';trigger.textContent=m.behavior==='repeat'?'连发':m.trigger||'未设置';trigger.title=m.behavior==='repeat'?'单键连发':m.trigger||'未设置触发键';trigger.setAttribute('aria-label','触发键 '+trigger.textContent);choose.setAttribute('aria-label','选择宏，已设置按键 '+source+'，触发键 '+trigger.textContent);item.append(label,trigger);return item;}));
 }
 // 旧的单次宏可能保留着上次循环的次数，仍按一次显示和执行。
 function executionCount(m) {
@@ -224,7 +241,7 @@ function runCurrentTest() {
   startTestRepeat('button', m.steps, count);
   toast('正在按设定时间测试 ' + count + ' 次。');
 }
-function shortcutFromEvent(event){return[event.ctrlKey?'Ctrl':null,event.altKey?'Alt':null,event.shiftKey?'Shift':null,event.metaKey?'Win':null,keyName(event)].filter(Boolean).join(' + ');}
+function shortcutFromEvent(event){return[event.ctrlKey?'Ctrl':null,event.altKey?'Alt':null,event.shiftKey?'Shift':null,event.metaKey?'Win':null,webExperience?physicalKeyName(event):keyName(event)].filter(Boolean).join(' + ');}
 function clearTestStep(){document.querySelectorAll('.sequence-step.test-active').forEach(item=>item.classList.remove('test-active'));}
 function stopTestRepeat(){if(!activeTest)return;activeTest.cancel?.();clearTimeout(activeTest.timer);activeTest.timers?.forEach(clearTimeout);activeTest=null;clearTestStep();}
 function startTestRepeat(key, steps, limit = 0) {
@@ -363,13 +380,29 @@ function addMacro(recorded = false) {
 function stopRecording(){const previous=recording;recording=null;document.querySelectorAll('.recording').forEach(e=>e.classList.remove('recording'));if(macro()){$('trigger').value=macro().trigger;if(previous?.type==='sequence-edit')renderSequenceKeys();}}
 function startRecording(type,index=null){stopRecording();recording={type,index};const el=$(type==='trigger'?'trigger':'sequence-key-'+index);el.classList.add('recording');if(type==='trigger')el.value='按下触发键';else el.textContent='请按键…';}
 const keyName=e=>({ ' ':'Space',ArrowUp:'Up',ArrowDown:'Down',ArrowLeft:'Left',ArrowRight:'Right',Control:'Ctrl',Meta:'Win',Escape:'Esc' }[e.key]|| (e.key.length===1?e.key.toUpperCase():e.key));
-const physicalKeyName=e=>{if(/^Key[A-Z]$/.test(e.code))return e.code.slice(3).toLowerCase();if(/^Digit\d$/.test(e.code))return e.code.slice(5);if(/^Numpad\d$/.test(e.code))return 'Num'+e.code.slice(6);const byCode={Space:'Space',Semicolon:';',Period:'.',Comma:',',Quote:"'",Slash:'/',Backslash:'\\',BracketLeft:'[',BracketRight:']',Minus:'-',Equal:'=',Backquote:'`'}[e.code];if(byCode)return byCode;if(['Process','Unidentified','Dead'].includes(e.key))return '';return keyName(e);};
-document.addEventListener('keydown',e=>{if(!recording)return;e.preventDefault();e.stopPropagation();if(e.key==='Escape'){stopRecording();return;}if(['Control','Alt','Shift','Meta'].includes(e.key))return;const {type,index}=recording,key=keyName(e);if(type==='trigger')macro().trigger=[e.ctrlKey?'Ctrl':null,e.altKey?'Alt':null,e.shiftKey?'Shift':null,e.metaKey?'Win':null,key].filter(Boolean).join(' + ');else{macro().steps[index].key=e.key.length===1?e.key:key;syncText();}stopRecording();render();},true);
+const physicalKeyName=e=>{if(webExperience && e.isComposing)return '';if(/^Key[A-Z]$/.test(e.code))return e.code.slice(3).toLowerCase();if(/^Digit\d$/.test(e.code))return e.code.slice(5);if(/^Numpad\d$/.test(e.code))return 'Num'+e.code.slice(6);const byCode={Space:'Space',Semicolon:';',Period:'.',Comma:',',Quote:"'",Slash:'/',Backslash:'\\',BracketLeft:'[',BracketRight:']',Minus:'-',Equal:'=',Backquote:'`'}[e.code];if(byCode)return byCode;if (webExperience) return toyControlKey(e);if(['Process','Unidentified','Dead'].includes(e.key))return '';return keyName(e);};
+function toyControlKey(event) {
+  const code = event.code;
+  const controls = {
+    ArrowUp:'Up', ArrowDown:'Down', ArrowLeft:'Left', ArrowRight:'Right',
+    ControlLeft:'Ctrl', ControlRight:'Ctrl', AltLeft:'Alt', AltRight:'Alt',
+    ShiftLeft:'Shift', ShiftRight:'Shift', MetaLeft:'Win', MetaRight:'Win',
+    Escape:'Esc', NumpadEnter:'Enter', NumpadAdd:'NumAdd', NumpadSubtract:'NumSub',
+  };
+  if (Object.hasOwn(controls, code)) return controls[code];
+  return /^(F([1-9]|1[0-9]|2[0-4])|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|CapsLock)$/.test(code) ? code : '';
+}
+document.addEventListener('keydown',e=>{if(!recording)return;e.preventDefault();e.stopPropagation();if(e.key==='Escape'){stopRecording();return;}if(['Control','Alt','Shift','Meta'].includes(e.key))return;const {type,index}=recording,key=webExperience?physicalKeyName(e):keyName(e);if(!key)return;if(type==='trigger')macro().trigger=[e.ctrlKey?'Ctrl':null,e.altKey?'Alt':null,e.shiftKey?'Shift':null,e.metaKey?'Win':null,key].filter(Boolean).join(' + ');else{macro().steps[index].key=webExperience?key:e.key.length===1?e.key:key;syncText();}stopRecording();render();},true);
 window.addEventListener('blur',()=>{if(recording)stopRecording();});
 function closeProfileMenu(){$('profile-menu').hidden=true;$('profile-toggle').setAttribute('aria-expanded','false');profileMenuAction=null;}
 function selectProfile(id){stopRecording();selectedProfile=id;selectedMacro=profile().macros[0]?.id;closeProfileMenu();render();if(!macro())queueSave();}
 function editProfileInMenu(action){profileMenuAction=action;$('profile-menu').hidden=false;$('profile-toggle').setAttribute('aria-expanded','true');renderList();}
-function addProfile(){editProfileInMenu('add');}
+function addProfile() {
+  if (!webExperience) return editProfileInMenu('add');
+  const id = nextId++;
+  profiles.push({id, name:'配置 ' + id, program:'', macros:[]});
+  selectProfile(id);
+}
 function closeInlineRename(){$('profile-rename-form').hidden=true;$('profile-current').hidden=false;}
 function renameProfile(){closeProfileMenu();$('profile-current').hidden=true;$('profile-rename-form').hidden=false;$('profile-rename-input').value=profile().name;$('profile-rename-input').focus();$('profile-rename-input').select();}
 function deleteProfile(id=selectedProfile){const target=profiles.find(p=>p.id===id);if(!target)return;closeInlineRename();closeProfileMenu();if(profiles.length===1){toast('至少保留一个配置。');return;}showConfirm('删除配置“'+target.name+'”？',()=>{const index=profiles.findIndex(p=>p.id===id);if(index<0||profiles.length===1)return;profiles.splice(index,1);if(selectedProfile===id){selectedProfile=profiles[0].id;selectedMacro=profile().macros[0]?.id;}render();});}
@@ -438,7 +471,7 @@ document.addEventListener('focusin', event => {
 window.addEventListener('resize', positionAddMacroMenu);
 window.addEventListener('scroll', positionAddMacroMenu, true);
 $('restore-mouse-sample').onclick = () => {
-  if (!mousePathDemo || !ready || hasMousePathSample()) return;
+  if (!canRestoreMouseSample || !ready || hasMousePathSample()) return;
   const sample = makeMousePathSample();
   profile().macros.push(sample);
   selectedMacro = sample.id;
@@ -545,7 +578,7 @@ $('test-output').onkeydown = event => {
    else if (usesPlayback(m)) startPlaybackPreview(key, m, count);
    else if (m.behavior === 'latch') startTestHoldLast(key, m.steps);
    else startTestRepeat(key, m.steps, count);
- } else {
+ } else if (!webExperience || pressed === 'backspace' || pressed === 'delete') {
    captureSequenceKey(event, physicalKeyName(event));
  }
 };
@@ -562,7 +595,7 @@ $('clear-test').onclick = () => {
 };
 $('dialog-close').onclick=$('dialog-cancel').onclick=()=>$('dialog').close();
 $('dialog-form').onsubmit=e=>{e.preventDefault();const value=$('dialog-input').value.trim();if(dialogRequiresValue&&!value){$('dialog-error').textContent='请填写内容。';return;}try{dialogAction(dialogRequiresValue?value:undefined);$('dialog').close();}catch(error){$('dialog-error').textContent=error.message;}};
-const sendWindowCommand=command=>window.chrome?.webview?.postMessage(command),topBar=document.querySelector('.top');
+const sendWindowCommand=command=>{if(desktopBridge) window.chrome.webview.postMessage(command);},topBar=document.querySelector('.top');
 $('window-minimize').onclick=()=>sendWindowCommand('minimize');$('window-close').onclick=()=>sendWindowCommand('close');
 topBar.addEventListener('mousedown',event=>{if(event.button===0&&!event.target.closest('button,input,label,.profile-picker'))sendWindowCommand('drag');});
 if(desktopBridge)window.chrome.webview.addEventListener('message',event=>{const data=event.data;
@@ -607,7 +640,7 @@ async function saveSettings(settings) {
   }
 }
 for (let key = 1; key <= 12; key++) shortcutSelect.add(new Option('F' + key, String(key)));
-let previewShortcut = Number(localStorage.getItem('macro-toggle-preview')) || 8;
+let previewShortcut = webExperience ? 8 : Number(localStorage.getItem('macro-toggle-preview')) || 8;
 
 $('shortcut-settings').onclick = () => {
   stopRecording();
@@ -641,8 +674,10 @@ $('shortcut-form').onsubmit = event => {
     window.chrome.webview.postMessage(JSON.stringify({type:'shortcut-set', key}));
     return;
   }
-  previewShortcut = key;
-  localStorage.setItem('macro-toggle-preview', String(key));
+  if (!webExperience) {
+    previewShortcut = key;
+    localStorage.setItem('macro-toggle-preview', String(key));
+  }
   void saveSettings(settings);
 };
 if (desktopBridge) window.chrome.webview.addEventListener('message', ({data}) => {

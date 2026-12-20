@@ -4,7 +4,7 @@
 
 2026-11-13交付1.2.2：配置改为EXE同目录的“按键助手配置.json”，首次启动复制旧配置，保留原文件且不覆盖已有便携配置。成品750,592字节（733KiB），SHA-256为 `d7b7fa6cd6d99fa903830605a5c37c29ccb2f83bc2940dbb615e9b7601c87140`。配置迁移、配置API、真实WebView2启动及安装引导回归全部通过。源码、配置和测试记录保留；下方旧版本路径仅作历史说明，不表示旧成品仍存在。
 
-当前版本 1.2.19，版本唯一来源为上级 `Version.props`。C++17、Win32、WebView2、静态 MSVC CRT。网页仍使用上级正式 HTML/CSS/JavaScript；桌面版关闭演示分支并保留严格 CSP，没有新增原生主要界面。
+当前版本 1.2.20，版本唯一来源为上级 `Version.props`。C++17、Win32、WebView2、静态 MSVC CRT。网页仍使用上级正式 HTML/CSS/JavaScript；桌面版关闭演示分支并保留严格 CSP，没有新增原生主要界面。
 
 
 1.2.1 新增启动前的 WebView2 检测，使用微软 `GetAvailableCoreWebView2BrowserVersionString` API，不凭 Edge 浏览器是否存在或注册表路径猜测。已安装且可用时直接创建窗口，不显示提示、不打开下载页。未检测到可用运行环境时，在创建网页窗口和宏执行器之前显示系统安装引导，按钮为“打开微软下载页／重新检测／退出”；打开页面后引导窗口保留，用户安装完成可重新检测并继续启动。不会自动下载或静默安装；取消正常退出。浏览器打开失败时提供可手动使用的官方完整网址。
@@ -39,7 +39,7 @@
 
 ## 运行与依赖
 
-成品是 `编译程序\按键助手-1.2.19-win-x64-C++.exe`。只需单独复制 EXE，常规运行不启动 Python、不加载 CLR、不解压配套文件。仍需要系统 WebView2，缺少时安装[微软 WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)。支持范围为 Windows 10 1903及更新版本、Windows 11 的 x64；没有验证 Windows 7/8、32位或 ARM 版本。
+成品是 `编译程序\按键助手-1.2.20-win-x64-C++.exe`。只需单独复制 EXE，常规运行不启动 Python、不加载 CLR、不解压配套文件。仍需要系统 WebView2，缺少时安装[微软 WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)。支持范围为 Windows 10 1903及更新版本、Windows 11 的 x64；没有验证 Windows 7/8、32位或 ARM 版本。
 
 配置保存于 EXE 同目录的 `按键助手配置.json`（按 EXE 实际路径定位，不随启动工作目录改变）。同目录没有配置时，自动复制 `%LOCALAPPDATA%\键盘宏\配置.json`，校验内容一致后启用，原文件保留；已有同目录配置时不覆盖。移动软件时一起复制 EXE 和配置文件，目录必须允许写入。原始 JSON 字段保留。修改先写同目录临时文件，再使用 Windows 原子替换，格式错误不会覆盖原文件。正常和错误日志分别保存于 `%LOCALAPPDATA%\按键助手\logs`，均为 UTF-8、共享操作编号、每份达到1MiB轮转。WebView2 浏览缓存仍保存于 `%LOCALAPPDATA%\键盘宏\WebView2`，属于浏览器正常数据，不是解压的程序依赖。
 

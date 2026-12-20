@@ -3,6 +3,13 @@
 function createMacroRecorder() {
   const panel = $('recorder');
   const pad = $('capture-pad');
+  const startKey = $('record-start-key');
+  for (let index = 1; index <= 12; index++) startKey.add(new Option('F' + index));
+  startKey.onchange = () => {
+    recordStartKey = startKey.value;
+    updateSetup();
+    queueSave(false);
+  };
   const devices = ['keyboard', 'mouse'];
   const mouseButtons = ['左键', '中键', '右键', '侧键 1', '侧键 2'];
   const maxTime = 300000;
@@ -110,6 +117,14 @@ function createMacroRecorder() {
         edited(data);
       };
     }
+    const mouseMode = $('mouse-position-mode');
+    $('mouse-position-setting').hidden = webExperience || !data.mouse || $('play-mouse').disabled;
+    mouseMode.value = data.mouseMode === 'relative' ? 'relative' : 'absolute';
+    mouseMode.onchange = () => {
+      data.mouseMode = mouseMode.value;
+      target.recording.mouseMode = mouseMode.value;
+      queueSave();
+    };
     timeline?.resetKeys();
     timeline?.clearPath();
     timeline = createTimeline(data, actions, enabledEvents(data));
@@ -578,12 +593,7 @@ function createMacroRecorder() {
       caps.forEach(cap => cap.classList.remove('pressed'));
     }
 
-    function showPoint(event) {
-      $('time-point').textContent = event ? '(' + event.x + ', ' + event.y + ')' : '';
-    }
-
     function showEvent(event, rate) {
-      if (!isKey(event)) showPoint(event);
       const cap = caps.get(capId(event));
       if (!cap) return;
       const now = performance.now();
@@ -613,7 +623,6 @@ function createMacroRecorder() {
     function cancel() {
       resetKeys();
       setPosition(0);
-      showPoint(null);
       path.reset();
       stop();
     }
@@ -630,19 +639,14 @@ function createMacroRecorder() {
       // 拖动时只还原当前位置，避免逐个重放指针之前的动作。
       index = 0;
       path.rewind();
-      let point;
       const down = new Set();
       while (index < events.length && events[index].at - origin <= ms) {
         const event = events[index++];
-        if (!isKey(event)) {
-          point = event;
-          path.add(event);
-        }
+        if (!isKey(event)) path.add(event);
         if (isPress(event)) down.add(identity(event));
         if (isRelease(event)) down.delete(identity(event));
       }
       path.flush();
-      showPoint(point);
       for (const id of down) caps.get(id).classList.add('pressed');
       stop();
     }
@@ -655,7 +659,6 @@ function createMacroRecorder() {
       stopTestRepeat();
       if (testing || position >= duration || !position) {
         resetKeys();
-        showPoint(null);
         path.reset();
         index = 0;
         setPosition(0);
@@ -709,7 +712,6 @@ function createMacroRecorder() {
 
     draw();
     setPosition(0);
-    showPoint(null);
     play.textContent = '播放';
     play.onmousedown = event => {
       // 测试框失焦会结束测试，点暂停时先保留当前位置。
@@ -792,6 +794,7 @@ function createMacroRecorder() {
     };
     $('record-title').textContent = titles[next];
     $('record-setup').hidden = $('record-start').hidden = !setupPage;
+    startKey.hidden = !setupPage || webExperience;
     $('record-stats').hidden = pad.hidden = $('record-stop').hidden = !active;
     $('record-stop').disabled = next !== 'live';
     $('record-again').hidden = $('record-summary').hidden = $('record-playback-devices').hidden = $('record-editor').hidden = !(saved || review);
@@ -808,6 +811,8 @@ function createMacroRecorder() {
   function updateSetup() {
     const keys = $('capture-keyboard').checked, mouse = $('capture-mouse').checked;
     $('record-start').disabled = !keys && !mouse;
+    startKey.value = recordStartKey;
+    $('record-start').textContent = recordStartKey ? '开始录制 (' + recordStartKey + ')' : '开始录制';
     const help = desktopBridge ? '开始后切到目标窗口操作，按 Esc 停止。' : '开始后在网页录制区内操作，按 Esc 停止。';
     $('record-help').textContent = keys || mouse ? help : '请至少选择一种录制设备。';
   }
@@ -842,6 +847,7 @@ function createMacroRecorder() {
       return;
     }
     draft = {preserveStart:true, keyboard:source.some(isKey), mouse:source.some(event => !isKey(event)), events:source};
+    if (target.recording.mouseMode === 'relative') draft.mouseMode = 'relative';
     if (Number.isFinite(endedAt) && endedAt > source.at(-1).at) {
       draft.tailMs = endedAt - source.at(-1).at;
     }
@@ -1002,6 +1008,15 @@ function createMacroRecorder() {
   }
 
   function captureKey(event) {
+    if (phase === 'setup' && !webExperience && recordStartKey && event.key === recordStartKey &&
+        !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey &&
+        !recording && !document.querySelector('dialog[open]') && !$('record-start').disabled) {
+      event.preventDefault();
+      event.stopPropagation();
+      // 等启动键松开再开启录制，避免该键进入录制结果。
+      if (event.type === 'keyup') start();
+      return;
+    }
     if (phase !== 'live') return;
     event.preventDefault();
     event.stopPropagation();
@@ -1017,7 +1032,10 @@ function createMacroRecorder() {
   function captureMouse(event) {
     if (phase !== 'live' || desktopBridge || !$('capture-mouse').checked) return;
     event.preventDefault();
-    const point = {x:Math.round(event.screenX), y:Math.round(event.screenY)};
+    // Toy 只记录网页内的位置。
+    const point = webExperience
+      ? {x:Math.round(event.clientX), y:Math.round(event.clientY)}
+      : {x:Math.round(event.screenX), y:Math.round(event.screenY)};
     lastPoint = point;
     if (event.type === 'wheel') {
       if (event.deltaY) capture({...point, action:'wheel', delta:-Math.sign(event.deltaY) * 120});
@@ -1038,7 +1056,7 @@ function createMacroRecorder() {
     if (held.has('button:' + event.button)) captureMouse(event);
   });
   window.addEventListener('blur', () => {
-    if (!desktopBridge && phase === 'live') stop('已离开开发页，录制已停止。');
+    if (!desktopBridge && phase === 'live') stop('已离开网页，录制已停止。');
   });
   $('record-again').onclick = setup;
   $('capture-keyboard').onchange = $('capture-mouse').onchange = () => {

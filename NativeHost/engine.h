@@ -60,6 +60,7 @@ class Engine {
 public:
     using Emit = std::function<void(BYTE,BYTE,DWORD)>;
     using EmitMouse = std::function<void(const MOUSEINPUT&)>;
+    using ReadPointer = std::function<POINT()>;
     using Foreground = std::function<bool(const std::wstring&)>;
     struct Job {
         std::string id; int macroId; std::wstring program;
@@ -77,6 +78,7 @@ private:
     bool enabled = false, test;
     Emit emit;
     EmitMouse emitMouse;
+    ReadPointer readPointer;
     InputMethod inputMethod = InputMethod::KeybdEvent;
     Foreground foreground;
     Logger& logger;
@@ -140,7 +142,9 @@ private:
         }
         if (metrics) metrics->send.Record(Milliseconds(Qpc()-started));
     }
-    void SendEvent(const Job& job, const PlaybackEvent& event, bool release = false) {
+    struct MouseOffset { long long x, y; };
+    void SendEvent(const Job& job, const PlaybackEvent& event, bool release = false,
+                   const std::optional<MouseOffset>& offset = std::nullopt) {
         if (event.action == KeyAction::Down || event.action == KeyAction::Up) {
             Send(job, event.key, release || event.action == KeyAction::Up);
             return;
@@ -150,8 +154,14 @@ private:
         auto& mouse = packet.mi;
         // 停止或异常时原地松开，防止拖拽返回按下位置。
         if (!release) {
-            mouse.dx = DesktopCoordinate(event.x, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN));
-            mouse.dy = DesktopCoordinate(event.y, GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            const auto coordinate = [&](int pixel, long long shift, int origin, int extent) {
+                if (!offset || extent <= 0) return DesktopCoordinate(pixel, origin, extent);
+                const auto target = std::clamp(pixel + shift, static_cast<long long>(origin),
+                                               static_cast<long long>(origin) + extent - 1);
+                return DesktopCoordinate(static_cast<int>(target), origin, extent);
+            };
+            mouse.dx = coordinate(event.x, offset ? offset->x : 0, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            mouse.dy = coordinate(event.y, offset ? offset->y : 0, GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
             mouse.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
         }
         if (event.action == KeyAction::MouseDown || event.action == KeyAction::MouseUp) {
@@ -217,7 +227,18 @@ private:
     void Once(const std::vector<Step>& steps, Job& job, Timeline& timeline, bool finalGap) {
         for (size_t i = 0; i < steps.size(); ++i) StepRun(steps[i],job,timeline,finalGap || i+1 < steps.size());
     }
-    void PlayEvents(const std::vector<PlaybackEvent>& events, Job& job, Timeline& timeline, bool latch) {
+    void PlayEvents(const std::vector<PlaybackEvent>& events, Job& job, Timeline& timeline, bool latch, bool relativeMouse) {
+        std::optional<MouseOffset> offset;
+        if (relativeMouse) {
+            const auto first = std::find_if(events.begin(), events.end(), [](const PlaybackEvent& event) {
+                return IsMouseAction(event.action);
+            });
+            if (first != events.end()) {
+                const POINT start = readPointer();
+                offset = MouseOffset{static_cast<long long>(start.x) - first->x,
+                                     static_cast<long long>(start.y) - first->y};
+            }
+        }
         const PlaybackEvent* lastPress = nullptr;
         if (latch) {
             const auto last = std::find_if(events.rbegin(), events.rend(), [](const PlaybackEvent& event) {
@@ -243,7 +264,7 @@ private:
                 if (Stopped(job) || !foreground(job.program)) throw Cancelled{};
                 if (holdingLast && event.key == lastPress->key &&
                     event.action == (lastPress->action == KeyAction::Down ? KeyAction::Up : KeyAction::MouseUp)) continue;
-                SendEvent(job, event);
+                SendEvent(job, event, false, offset);
                 if (&event == lastPress) holdingLast = true;
                 const bool keyboard = event.action == KeyAction::Down || event.action == KeyAction::Up;
                 if (!keyboard && event.action != KeyAction::MouseDown && event.action != KeyAction::MouseUp) continue;
@@ -276,7 +297,7 @@ private:
             do {
                 Serialized(job,timeline,[&] {
                     const auto started = Qpc();
-                    PlayEvents(events,job,timeline,macro.behavior == "latch");
+                    PlayEvents(events,job,timeline,macro.behavior == "latch",macro.relativeMouse);
                     if (remaining > 0) --remaining;
                     if (looping && (macro.repeatCount == 0 || remaining > 0) && Milliseconds(Qpc()-started) < 1) {
                         timeline.Reset();
@@ -332,9 +353,16 @@ private:
     }
     void Stop(const std::string& id) { auto i=jobs.find(id); if(i!=jobs.end()) SetEvent(i->second->cancellation); }
 public:
-    Engine(Logger& log, Metrics* data=nullptr, bool testing=false, Emit sink={}, Foreground match={}, EmitMouse mouseSink={})
-        : test(testing),emit(std::move(sink)),emitMouse(std::move(mouseSink)),foreground(std::move(match)),logger(log),metrics(data) {
+    Engine(Logger& log, Metrics* data=nullptr, bool testing=false, Emit sink={}, Foreground match={}, EmitMouse mouseSink={},
+           ReadPointer pointerSource={})
+        : test(testing),emit(std::move(sink)),emitMouse(std::move(mouseSink)),readPointer(std::move(pointerSource)),
+          foreground(std::move(match)),logger(log),metrics(data) {
         if (!foreground) foreground=ForegroundMatches;
+        if (!readPointer) readPointer = [] {
+            POINT point{};
+            if (!GetCursorPos(&point)) throw std::runtime_error("无法读取回放起点");
+            return point;
+        };
     }
     ~Engine() { Disable(); }
     void OnStatus(std::function<void(bool,const std::string&)> callback) { status=std::move(callback); }
@@ -353,7 +381,8 @@ public:
                     old->repeatCount != updated->repeatCount || old->trigger != updated->trigger) return false;
                 if (!old->recording && !updated->recording) return true;
                 // 修改回放通道、动作或触发键后，正在执行的旧录制都应停止。
-                return old->recording && updated->recording && *old->recording == *updated->recording;
+                return old->recording && updated->recording && old->relativeMouse == updated->relativeMouse &&
+                       *old->recording == *updated->recording;
             };
             for (auto& [id,job]:jobs) {
                 if (processingChanged || !enabledMacro(job->macroId)) SetEvent(job->cancellation);

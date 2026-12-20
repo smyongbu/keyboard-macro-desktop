@@ -93,6 +93,10 @@
   padding: 0;
   accent-color: var(--green);
 }
+#mouse-position-setting { display: flex; align-items: center; gap: 7px; }
+#mouse-position-setting[hidden] { display: none; }
+#mouse-position-setting label { padding: 0; border: 0; cursor: default; }
+#mouse-position-mode { min-height: 32px; padding: 3px 7px; font-size: 13px; }
 #record-setup label { min-height: 36px; padding-inline: 16px; }
 .live-stats { font-size: 13px; color: var(--muted); }
 #record-clock { font-size: 17px; font-variant-numeric: tabular-nums; color: #972f28; }
@@ -387,16 +391,14 @@
   background: linear-gradient(to right, currentColor 33%, transparent 33% 67%, currentColor 67%);
 }
 #time-current { color: #253b31; }
-#time-point { margin-left: auto; }
+.time-trim-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .time-controls .time-trim { min-height: 29px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 #record-save { min-height: 29px; padding: 0 10px; white-space: nowrap; }
-.time-speed-field { display: inline-flex; align-items: center; gap: 3px; }
+.time-speed-field { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
 .time-speed-field #time-speed { width: 48px; min-height: 29px; padding: 2px 5px; font-size: 12px; appearance: textfield; }
 #time-speed::-webkit-inner-spin-button, #time-speed::-webkit-outer-spin-button { appearance: none; margin: 0; }
 @media (max-width: 650px) {
   .time-controls { flex-wrap: wrap; margin-inline: 9px; gap: 6px; }
-  .time-speed-field { margin-left: auto; }
-  #time-point:not(:empty) { order: 1; }
   #motion-keys { gap: 10px; }
   .motion-cap { padding-inline: 9px; }
   .motion-cap.space-cap { min-width: 76px; }

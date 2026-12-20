@@ -152,6 +152,9 @@ inline std::vector<unsigned> Keys(const std::string& text, bool distinct = true)
 }
 struct Step { std::vector<unsigned> keys; int hold = 30, gap = 50; };
 enum class KeyAction { Down, Up, Wait, MouseDown, MouseUp, Move, Wheel, HWheel };
+inline bool IsMouseAction(KeyAction action) {
+    return action != KeyAction::Down && action != KeyAction::Up && action != KeyAction::Wait;
+}
 struct PlaybackEvent {
     KeyAction action;
     unsigned key; // 键盘虚拟键码，或鼠标的 DOM button 编号。
@@ -173,6 +176,7 @@ struct Macro {
     std::vector<PlaybackEvent> playback;
     // 触发时仅复制引用，避免在低级键盘钩子里复制整段鼠标轨迹。
     std::shared_ptr<const std::vector<PlaybackEvent>> recording;
+    bool relativeMouse = false;
 };
 struct Profile { std::wstring program; std::vector<Macro> macros; };
 inline int RecordingNumber(const Json& event, const char* field, int minimum = INT_MIN, int maximum = INT_MAX) {
@@ -257,6 +261,7 @@ inline Profile ParseProfile(const Json& data) {
             // 待录制的宏可保存触发设置，但还没有可执行的动作。
             if (events.is_array() && events.empty()) continue;
             macro.recording = std::make_shared<const std::vector<PlaybackEvent>>(ParseRecording(recording));
+            macro.relativeMouse = recording.value("mouseMode", std::string{}) == "relative";
         } else if (data.value("playbackMode", std::string{}) == "quickInput" && item.contains("playback")) {
             const auto& events = item.at("playback");
             if (!events.is_array() || events.size() > 60000) throw std::runtime_error("键盘动作数量无效");

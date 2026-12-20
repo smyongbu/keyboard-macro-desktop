@@ -48,12 +48,17 @@ inline void TestRecording(Logger& logger) {
     std::vector<DWORD> keyboard;
     std::vector<MOUSEINPUT> mouse;
     std::atomic<bool> buttonHeld{false};
+    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN), height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    int rounds = 0;
     Engine engine(logger, nullptr, true, [&](BYTE key, BYTE, DWORD flags) {
         Require(key == VK_RCONTROL, "未使用录制虚拟键");
         keyboard.push_back(flags);
     }, [](const std::wstring&) { return true; }, [&](const MOUSEINPUT& input) {
         mouse.push_back(input);
         if (input.dwFlags & MOUSEEVENTF_XDOWN) buttonHeld.store(true);
+    }, [&] {
+        return POINT{left + 100 * ++rounds, top + 100};
     });
     auto wait = [&] {
         for (int i = 0; i < 1000 && engine.Jobs(); ++i) Sleep(2);
@@ -78,6 +83,23 @@ inline void TestRecording(Logger& logger) {
     engine.Input(VK_F8, false);
     wait();
     Require(keyboard.size() == 6 && mouse.size() == 15, "录制宏未按设置完成三轮");
+
+    recording["mouseMode"] = "relative";
+    recording["events"][2]["x"] = 25;
+    recording["events"][2]["y"] = -10;
+    mouse.clear();
+    engine.Apply(true, profile("hold", 2));
+    engine.Input(VK_F8, true);
+    engine.Input(VK_F8, false);
+    wait();
+    Require(rounds == 2 && mouse.size() == 10 &&
+            mouse[0].dx == DesktopCoordinate(left + 100, left, width) &&
+            mouse[0].dy == DesktopCoordinate(top + 100, top, height) &&
+            mouse[1].dx == DesktopCoordinate(left + 125, left, width) &&
+            mouse[1].dy == DesktopCoordinate(top + 90, top, height) &&
+            (mouse[1].dwFlags & MOUSEEVENTF_XDOWN) &&
+            mouse[5].dx == DesktopCoordinate(left + 200, left, width), "相对轨迹未按每轮起点平移鼠标动作");
+    recording = complete;
 
     recording["events"].erase(recording["events"].begin() + 3, recording["events"].end());
     recording["events"].push_back({{"action","up"},{"key","Ctrl"},{"vk",163},{"at",90100}});
