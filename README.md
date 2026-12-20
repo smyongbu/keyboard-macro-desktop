@@ -2,15 +2,19 @@
 
 # 按键助手
 
-**用一个快捷键执行一组按键。** 在 Windows 上，按一下 <kbd>F6</kbd> 依次输入 `123`。需要连续输入时，按住一个键就能连发，松手即停。
+录制键盘和鼠标操作，在时间轴上调整按键、点击和鼠标移动，再用一个快捷键回放。也可以手动添加按键，逐个设置按住时间和间隔。
 
-[**下载 x64 版 1.2.19**](https://macro.215656.xyz/key-assistant-1.2.19-win-x64.exe) · [功能介绍](https://macro.215656.xyz/) · [源码运行](NativeHost/README.md)
+[**下载 Windows x64 版 1.2.19**](https://github.com/smyongbu/keyboard-macro-desktop/releases/download/v1.2.19/key-assistant-1.2.19-win-x64.exe) · [版本说明](https://github.com/smyongbu/keyboard-macro-desktop/releases/tag/v1.2.19) · [官网](https://macro.215656.xyz/) · [源码运行](NativeHost/README.md)
 
-适用于 Windows 10 1903 及以上版本和 Windows 11（64 位）。下载后双击 EXE，按 Windows 提示确认管理员权限。缺少 WebView2 时，程序会引导安装。
+支持 Windows 10（1903 及以上）和 Windows 11（64 位）。
 
-![日常使用配置，左侧列出四个宏，右侧设置 F6 依次按下 1、2、3，测试框显示 123](docs/images/overview.png)
+![按键助手 1.2.19 的录制时间轴，显示键盘、点击和底部的鼠标移动色条](docs/images/recording-1.2.19.webp)
 
-1.2.19 支持键鼠录制、时间轴编辑、指定执行次数和窗口缩放。
+## 录制与回放
+
+1. 点击「添加宏 ＋」，选择「录制键鼠动作」。开始录制后切到目标窗口操作，按 <kbd>Esc</kbd> 停止。
+2. 点击时间轴上的动作编辑，底部蓝色细条对应鼠标移动。调整后可先预览，再保存。
+3. 选择回放设备并设置触发键。「按下执行」默认 1 次，可填写次数。填 0 时按住循环，松手即停。
 
 桌面版可拖动窗口边缘或四角调整大小，最小尺寸为 1430 × 860。浏览器开发预览可拖动右下角手柄。两者的最小尺寸都与各自默认打开时相同。
 
