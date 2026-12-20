@@ -4,7 +4,7 @@ import tempfile
 import argparse, hashlib, json, os, subprocess, xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
-FILES=('index.html','style.css','sidebar.css','window.css','fonts.css','app.js')
+FILES=('index.html','style.css','sidebar.css','window.css','fonts.css','app.js','recorder.js','recorder.css')
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -29,7 +29,8 @@ def main():
     for folder,files in [(ROOT/'NativeHost/third_party/nlohmann',lock['json']['files']),(web,lock['webview2']['files'])]:
         for name,expected in files.items():
             if hashlib.sha256((folder/name).read_bytes()).hexdigest()!=expected:raise ValueError('编译依赖校验失败：'+name)
-    out=ROOT/'dist/native';out.mkdir(parents=True,exist_ok=True)
+    out=ROOT/'dist'/('native-check' if args.check else 'native')
+    out.mkdir(parents=True,exist_ok=True)
     props=ET.parse(ROOT/'Version.props')
     version=props.findtext('./PropertyGroup/Version')
     header=['#pragma once','struct Asset { const char* path; int id; const char* type; };','inline const Asset assets[]={']
@@ -43,6 +44,8 @@ def main():
     (out/'licenses.txt').write_text(licenses,encoding='utf-8')
     resources.append(f'107 RCDATA "{(out/"licenses.txt").as_posix()}"')
     for i,name in enumerate(FILES,101):
+        if i >= 107:  # 107 为已有的许可证资源。
+            i += 1
         data=(ROOT/name).read_text(encoding='utf-8-sig')
         if name=='index.html':
             version_label = '<span id="app-version">开发网页</span>'
@@ -81,11 +84,13 @@ END''')
          '/I'+str(web/'build/native/include'),'/I'+str(out),ROOT/'NativeHost/main.cpp',
          '/Fo:'+str(out/'main.obj'),'/Fe:'+str(executable),out/'app.res',
          '/link','/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED',"/MANIFESTUAC:level='requireAdministrator' uiAccess='false'",web/'build/native/x64/WebView2LoaderStatic.lib',
-         'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib'])
+         'user32.lib','shell32.lib','shlwapi.lib','ole32.lib','oleaut32.lib','version.lib','advapi32.lib','psapi.lib','comctl32.lib','oleacc.lib','gdi32.lib','gdiplus.lib'])
     print(str(executable),executable.stat().st_size,hashlib.sha256(executable.read_bytes()).hexdigest(),flush=True)
     if args.check:
         (ROOT/'logs').mkdir(exist_ok=True)
         data=Path(tempfile.mkdtemp(prefix='native-build-check-',dir=ROOT/'logs'))
-        subprocess.run([str(executable),'--check'],env={**env,'KEYBOARD_MACRO_DATA_ROOT':str(data)},check=True)
+        # 自检使用测试输入收集器，无需管理员权限。
+        subprocess.run([str(executable),'--check'],
+                       env={**env,'KEYBOARD_MACRO_DATA_ROOT':str(data),'__COMPAT_LAYER':'RunAsInvoker'},check=True)
 
 if __name__=='__main__':main()

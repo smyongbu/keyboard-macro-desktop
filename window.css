@@ -66,6 +66,19 @@
   pointer-events: none;
 }
 
+html.preview-host .app {
+  display: flex;
+  flex-direction: column;
+  width: min(870px, 100%);
+  min-width: min(870px, 100%);
+  max-width: 100%;
+  min-height: 542px;
+  resize: both;
+}
+
+html.preview-host .workspace { flex: 1; }
+html.preview-host .top { flex: none; }
+
 html.desktop-host,
 html.desktop-host body {
   width: 100%;

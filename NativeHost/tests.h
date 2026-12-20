@@ -2,7 +2,105 @@
 #include "backend.h"
 namespace km {
 inline void Require(bool condition,const char* message) { if(!condition) throw std::runtime_error(message); }
+inline void TestRecording(Logger& logger) {
+    auto recording = Json::parse(R"({
+        "keyboard":true, "mouse":true,
+        "events":[
+            {"at":1200,"action":"down","key":"Ctrl","vk":163},
+            {"at":1202,"action":"move","x":0,"y":0},
+            {"at":1204,"action":"mouseDown","button":4,"x":0,"y":0},
+            {"at":1205,"action":"wheel","delta":-120,"x":0,"y":0},
+            {"at":1206,"action":"hWheel","delta":120,"x":0,"y":0},
+            {"at":1208,"action":"mouseUp","button":4,"x":0,"y":0},
+            {"at":1210,"action":"up","key":"Ctrl","vk":163}
+        ]
+    })");
+    auto profile = [&](const char* behavior, int repeatCount = 0) {
+        Json macro{{"id",1},{"trigger","F8"},{"behavior",behavior},{"recording",recording}};
+        if (repeatCount) macro["repeatCount"] = repeatCount;
+        return ParseProfile(Json{{"macros",Json::array({macro})}});
+    };
+    const auto complete = recording;
+    recording["events"] = Json::array();
+    Require(profile("once").macros.empty(), "待录制宏不应占用触发键");
+    recording = complete;
+    Require(DesktopCoordinate(-1920, -1920, 3840) < 20 && DesktopCoordinate(1919, -1920, 3840) > 65515,
+            "多显示器坐标映射错误");
+    recording["mouse"] = false;
+    auto keys = ParseRecording(recording);
+    Require(keys.size() == 2 && keys.front().delay == 0 && keys.back().delay == 10 &&
+            keys.front().key == VK_RCONTROL, "仅键盘回放时序错误");
+    recording["mouse"] = true;
+    recording["keyboard"] = false;
+    auto pointer = ParseRecording(recording);
+    Require(pointer.size() == 5 && pointer.front().delay == 0 && pointer[1].delay == 2,
+            "仅鼠标回放时序错误");
+    recording["preserveStart"] = true;
+    Require(ParseRecording(recording).front().delay == 1202, "新录制应保留首个生效动作前的等待");
+    recording.erase("preserveStart");
+    recording["keyboard"] = true;
+    auto invalid = recording;
+    invalid["events"][2]["button"] = 5;
+    bool rejected = false;
+    try { ParseRecording(invalid); } catch (const std::runtime_error&) { rejected = true; }
+    Require(rejected, "无效鼠标按键未拒绝");
+
+    std::vector<DWORD> keyboard;
+    std::vector<MOUSEINPUT> mouse;
+    std::atomic<bool> buttonHeld{false};
+    Engine engine(logger, nullptr, true, [&](BYTE key, BYTE, DWORD flags) {
+        Require(key == VK_RCONTROL, "未使用录制虚拟键");
+        keyboard.push_back(flags);
+    }, [](const std::wstring&) { return true; }, [&](const MOUSEINPUT& input) {
+        mouse.push_back(input);
+        if (input.dwFlags & MOUSEEVENTF_XDOWN) buttonHeld.store(true);
+    });
+    auto wait = [&] {
+        for (int i = 0; i < 1000 && engine.Jobs(); ++i) Sleep(2);
+        Require(engine.Jobs() == 0, "录制回放未结束");
+    };
+    engine.Apply(true, profile("once"));
+    engine.Input(VK_F8, true);
+    engine.Input(VK_F8, false);
+    wait();
+    Require(keyboard.size() == 2 && keyboard.front() == KEYEVENTF_EXTENDEDKEY && (keyboard.back() & KEYEVENTF_KEYUP),
+            "录制键盘回放或右侧修饰键标记错误");
+    Require(mouse.size() == 5 && (mouse[0].dwFlags & MOUSEEVENTF_VIRTUALDESK) &&
+            (mouse[1].dwFlags & MOUSEEVENTF_XDOWN) && mouse[1].mouseData == XBUTTON2 &&
+            (mouse[2].dwFlags & MOUSEEVENTF_WHEEL) && mouse[2].mouseData == static_cast<DWORD>(-120) &&
+            (mouse[3].dwFlags & MOUSEEVENTF_HWHEEL) && mouse[3].mouseData == 120 &&
+            (mouse[4].dwFlags & MOUSEEVENTF_XUP), "录制移动、侧键或滚轮回放错误");
+
+    keyboard.clear();
+    mouse.clear();
+    engine.Apply(true, profile("hold", 3));
+    engine.Input(VK_F8, true);
+    engine.Input(VK_F8, false);
+    wait();
+    Require(keyboard.size() == 6 && mouse.size() == 15, "录制宏未按设置完成三轮");
+
+    recording["events"].erase(recording["events"].begin() + 3, recording["events"].end());
+    recording["events"].push_back({{"action","up"},{"key","Ctrl"},{"vk",163},{"at",90100}});
+    for (bool changeDevice : {false, true}) {
+        mouse.clear();
+        keyboard.clear();
+        buttonHeld.store(false);
+        engine.Apply(true, profile("hold"));
+        engine.Input(VK_F8, true);
+        for (int i = 0; i < 500 && !buttonHeld.load(); ++i) Sleep(2);
+        Require(buttonHeld.load(), "按住回放未按下鼠标侧键");
+        if (changeDevice) {
+            recording["mouse"] = false;
+            engine.Apply(true, profile("hold"));
+        } else engine.Input(VK_F8, false);
+        wait();
+        Require(keyboard.size() == 2 && (keyboard.back() & KEYEVENTF_KEYUP) &&
+                mouse.size() == 3 && mouse.back().dwFlags == MOUSEEVENTF_XUP,
+                "停止或切换回放设备后未原地释放鼠标和键盘");
+    }
+}
 inline void SelfTest(const fs::path& directory,Logger& logger) {
+    TestRecording(logger);
     std::mutex mutex;std::vector<std::pair<BYTE,DWORD>> events;
     auto emit=[&](BYTE key,BYTE scan,DWORD flags) { Require(scan!=0,"扫描码为空");std::lock_guard lock(mutex);events.emplace_back(key,flags); };
     auto size=[&] { std::lock_guard lock(mutex);return events.size(); };
@@ -23,6 +121,46 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         engine.Input(trigger,false);wait(engine);engine.Disable();
         std::lock_guard lock(mutex);Require(events.front().first==0x41&&events.front().second==0,"按下事件错误");
         Require((events.back().second&KEYEVENTF_KEYUP)!=0,"停止后未释放按键");
+    }
+    events.clear();{
+        const auto parse = [](const Json& macro) {
+            return ParseProfile(Json{{"macros", Json::array({macro})}});
+        };
+        Json macro{{"id",1},{"trigger","F8"},{"behavior","hold"},
+                   {"steps", Json::array({{{"key","a"},{"hold",5},{"gap",5}},
+                                           {{"key","b"},{"hold",5},{"gap",5}}})}};
+        Require(parse(macro).macros.front().repeatCount == 0, "旧配置未保留不限次数");
+        for (const auto& invalid : Json::array({-1, 10000, 1.5, "2", ULLONG_MAX})) {
+            macro["repeatCount"] = invalid;
+            bool rejected = false;
+            try { parse(macro); } catch (const std::runtime_error&) { rejected = true; }
+            Require(rejected, "无效循环次数未拒绝");
+        }
+        macro["repeatCount"] = 3;
+        auto profile = parse(macro);
+        Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
+        engine.Apply(true,profile);
+        engine.Input(VK_F8,true);
+        wait(engine);
+        Require(size()==12 && events[0].first==0x41 && events[2].first==0x42 &&
+                events[8].first==0x41 && events[10].first==0x42, "普通宏未按设置执行三轮完整序列");
+        engine.Input(VK_F8,true);
+        wait(engine);
+        Require(size()==12, "按住触发键的重复事件重启了已达上限的宏");
+        engine.Input(VK_F8,false);
+        engine.Input(VK_F8,true);
+        engine.Input(VK_F8,false);
+        wait(engine);
+        Require(size()==24, "轻按后未完成指定次数");
+        profile.macros.front().repeatCount=0;
+        profile.macros.front().steps.front().hold=3000;
+        engine.Apply(true,profile);
+        engine.Input(VK_F8,true);
+        for(int i=0;i<500&&size()==24;++i) Sleep(2);
+        Require(size()==25, "提前松手测试未按下序列首键");
+        engine.Input(VK_F8,false);
+        wait(engine);
+        Require(size()==26 && (events.back().second & KEYEVENTF_KEYUP), "提前松手后未立即释放首键");
     }
     events.clear();{
         Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
@@ -81,32 +219,6 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         Require(Milliseconds(nextPress.load()-firstRelease.load())>=25,
                 "连发在调度延迟后吞掉了松开间隔");
     }
-    events.clear();{
-        Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
-        int wakes=0;
-        engine.OnQueuedTrigger([&] { ++wakes; return true; });
-        Macro macro;macro.id=1;macro.behavior="latch";macro.triggerKey=VK_F8;macro.steps={{{0x41},5,5}};
-        Profile profile;profile.macros={macro};
-        engine.Apply(true,profile,InputMethod::KeybdEvent,TriggerDispatch::Queued);
-        Require(engine.Input(VK_F8,true)&&engine.Jobs()==0&&wakes==1,"触发未交给队列");
-        engine.Input(VK_F8,false);
-        engine.DrainTriggers();
-        Require(engine.Jobs()==0&&size()==0,"已松开的触发仍然启动");
-        engine.Input(VK_F8,true);
-        engine.DrainTriggers();
-        for(int i=0;i<500&&size()==0;++i) Sleep(2);
-        Require(size()==1,"队列未启动保持末键");
-        engine.Input(VK_F8,false);
-        Require(engine.Jobs()==1,"松开动作未交给队列");
-        engine.DrainTriggers();
-        wait(engine);
-        Require(size()==2&&(events.back().second&KEYEVENTF_KEYUP),"队列未释放保持键");
-        engine.Input(VK_F8,true);
-        engine.Disable();
-        engine.SetEnabled(true);
-        engine.DrainTriggers();
-        Require(engine.Jobs()==0&&size()==2,"禁用前留下的触发在重新启用后执行");
-    }
     Backend backend(directory/L"state",logger);int code=0;
     auto state=Json{{"profiles",Json::array({{{"id",1},{"name","兼容配置"},{"program",""},{"macros",Json::array()}}})},{"macroEnabled",false}};
     Require(backend.Request("POST","/api/state",state.dump(),code)["saved"]==true&&code==200,"配置保存失败");
@@ -123,6 +235,6 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
     Require(!MigrateConfig(directory/L"首次运行",directory/L"不存在.json"),"无旧配置时错误迁移");
     Require(fs::exists(directory/L"state"/ConfigName),"配置文件名不正确");
     Require(backend.Request("GET","/api/windows","",code)["windows"].is_array(),"程序列表无效");
-    AtomicWrite(directory/L"C++自检.json",Json{{"result","通过"},{"modes",4},{"recursiveInputIgnored",true},{"releaseOnStop",true},{"configuration",true},{"queuedTrigger",true},{"realKeysSent",false}}.dump(2));
+    AtomicWrite(directory/L"C++自检.json",Json{{"result","通过"},{"modes",4},{"recursiveInputIgnored",true},{"releaseOnStop",true},{"configuration",true},{"recordingPlayback",true},{"realKeysSent",false}}.dump(2));
 }
 }

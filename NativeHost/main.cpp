@@ -1,4 +1,6 @@
 #include "backend.h"
+#include "recorder.h"
+#include "mouse_trail.h"
 #include "tests.h"
 #include "webview_startup.h"
 #include <WebView2.h>
@@ -9,11 +11,73 @@ using namespace km;
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
 
+// 直接送入模拟结构，不安装系统钩子、注册热键或移动实际指针。
+void km::Recorder::SelfCheck() {
+    Recorder session;
+    KBDLLHOOKSTRUCT key{};
+    key.vkCode='A';
+    key.time=10;
+    session.OnKey(WM_KEYDOWN,key);
+    Require(!session.NewCount(),"仅录鼠标时记录了按键");
+    session.keyboard=true;
+    key.flags=LLKHF_INJECTED;
+    session.OnKey(WM_KEYDOWN,key);
+    MSLLHOOKSTRUCT mouse{};
+    mouse.flags=LLMHF_INJECTED;
+    session.OnMouse(WM_LBUTTONDOWN,mouse);
+    Require(!session.NewCount(),"录制接受了注入输入");
+    key.flags=mouse.flags=0;
+    session.OnKey(WM_KEYDOWN,key);
+    session.OnKey(WM_KEYDOWN,key);
+    for(int i=0;i<10;++i) {
+        mouse.time=20+i;
+        mouse.pt={-100+i,80};
+        session.OnMouse(WM_MOUSEMOVE,mouse);
+        if(i==4) {
+            const auto update=session.PreviewUpdate();
+            Require(update["offset"]==0 && update["count"]==2 && update["events"].size()==3,
+                    "录制时间轴未收到首批事件");
+        }
+    }
+    const auto movementUpdate=session.PreviewUpdate();
+    Require(movementUpdate["offset"]==2 && movementUpdate["count"]==0 &&
+            movementUpdate["events"].size()==1 && movementUpdate["events"][0]["x"]==-91 &&
+            session.PreviewUpdate().is_null(),"录制时间轴未收到合并后的鼠标移动");
+    mouse.time=30;
+    mouse.mouseData=static_cast<DWORD>(MAKELONG(0,-WHEEL_DELTA));
+    session.OnMouse(WM_MOUSEWHEEL,mouse);
+    session.OnMouse(WM_RBUTTONDOWN,mouse);
+    key.vkCode=VK_ESCAPE;
+    key.time=100;
+    Require(session.OnKey(WM_KEYDOWN,key)&&session.reason,"Esc 未停止录制");
+    const auto rows=session.Finish(165);
+    Require(rows.size()==7 && rows[0]["key"]=="a" && rows[0]["at"]==10 &&
+        rows[1]["x"]==-100 && rows[2]["x"]==-91 && rows[3]["delta"]==-120 &&
+        rows[4]["button"]==2 && rows[5]["action"]=="mouseUp" && rows[6]["action"]=="up" &&
+        rows[6]["at"]==100,"录制采样、计时或停止补松开失败");
+    const auto playback=ParseRecording(Json{{"events",rows},{"preserveStart",true}});
+    Require(playback.size()==rows.size() && playback.front().delay==10,"录制动作或开头等待无法回放");
+    Recorder corner;
+    for (const POINT point : {POINT{-100, 80}, POINT{-90, 80}, POINT{-90, 95}}) {
+        mouse.pt = point;
+        corner.OnMouse(WM_MOUSEMOVE, mouse);
+    }
+    Require(corner.Finish(100).size() == 3, "鼠标轨迹转角被合并");
+    Recorder capped;
+    capped.OnMouse(WM_LBUTTONDOWN,mouse);
+    for(size_t i=0;i<limit-2;++i) capped.OnMouse(WM_MOUSEWHEEL,mouse);
+    Require(capped.reason && capped.Finish(100).size()==limit,"录制未为松开动作预留空间");
+}
+
 namespace {
 const std::wstring origin=L"https://keyboard-macro.local";
 Logger logger;
 std::unique_ptr<Backend> backend;
 std::unique_ptr<Engine> engine;
+std::unique_ptr<Recorder> recorder;
+bool recordingTimerActive = false;
+MouseTrail mouseTrail;
+bool resumeMacros=false;
 ComPtr<ICoreWebView2Environment> environment;
 ComPtr<ICoreWebView2Controller> controller;
 ComPtr<ICoreWebView2> browser;
@@ -26,10 +90,13 @@ bool simulateFailure=false;
 bool dialogCheck=false;
 int exitCode=0;
 
+constexpr int initialWindowWidth = 1430;
+constexpr int initialWindowHeight = 860;
+constexpr int resizeBorder = 8;
+constexpr UINT_PTR recordingTimerId=3;
 constexpr UINT trayIconId=1;
 constexpr UINT trayMessage=WM_APP+2;
 constexpr UINT closeChoiceMessage=WM_APP+3;
-constexpr UINT queuedTriggerMessage=WM_APP+4;
 constexpr int exitProgram=100;
 constexpr int hideToTray=101;
 constexpr int openMainWindow=102;
@@ -52,7 +119,8 @@ NOTIFYICONDATAW TrayIcon(HWND hwnd) {
     const bool enabled=engine->Enabled();
     icon.hIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(enabled?1:2),IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
-    wcscpy_s(icon.szTip,enabled?L"按键助手 · 宏已启用":L"按键助手 · 宏已关闭");
+    wcscpy_s(icon.szTip,recorder?L"按键助手 · 正在录制，按 Esc 停止":
+        enabled?L"按键助手 · 宏已启用":L"按键助手 · 宏已关闭");
     return icon;
 }
 
@@ -209,7 +277,7 @@ void UnregisterToggle(int id, int key) {
 
 void ReplyShortcut(bool saved, const std::string& error={}) {
     if(browser) browser->PostWebMessageAsJson(Wide(Json{
-        {"type","shortcut-result"},{"key",toggleKey},{"saved",saved},{"error",error},{"triggerDispatchSupported",true}
+        {"type","shortcut-result"},{"key",toggleKey},{"saved",saved},{"error",error}
     }.dump()).c_str());
 }
 
@@ -266,7 +334,7 @@ HRESULT Request(ICoreWebView2WebResourceRequestedEventArgs* args) {
     return args->put_Response(response.Get());
 }
 void ToggleMacros() {
-    if(!browser||!macroStateReady) return;
+    if(!browser||!macroStateReady||recorder) return;
     try {
         engine->SetEnabled(!engine->Enabled());
         UpdateTrayIcon(window);
@@ -279,6 +347,68 @@ void ToggleMacros() {
     }
 }
 
+void ReplyRecording(const Json& payload) {
+    if(browser) browser->PostWebMessageAsJson(Wide(payload.dump()).c_str());
+}
+
+void EndRecording(bool keep, const char* reason="") {
+    if(!recorder) return;
+    Json events;
+    DWORD endedAt = 0;
+    try {
+        if(keep) events=recorder->Finish(GetTickCount(), &endedAt);
+    } catch(const std::exception&) {
+        ReplyRecording({{"type","record-error"},{"message","无法读取本次录制，请重试。"}});
+        keep=false;
+    }
+    if(recordingTimerActive) {
+        KillTimer(window,recordingTimerId);
+        recordingTimerActive=false;
+    }
+    recorder.reset();
+    SetWindowTextW(window,L"按键助手");
+    try {
+        engine->SetEnabled(resumeMacros);
+    } catch(const std::exception&) {
+        if(browser) browser->PostWebMessageAsJson(LR"({"type":"macro-status","enabled":false,"message":"录制已结束，请重新启用宏。"})");
+    }
+    UpdateTrayIcon(window);
+    if(keep) {
+        Json result{{"type","record-finished"},{"reason",reason},{"endedAt",endedAt}};
+        result["events"]=std::move(events);
+        ReplyRecording(result);
+    }
+}
+
+void StartRecording(const Json& message) {
+    if(recorder) return;
+    if(checking || !macroStateReady || GetForegroundWindow()!=window ||
+            !IsWindowVisible(window) || IsIconic(window)) {
+        ReplyRecording({{"type","record-error"},{"message","请在按键助手窗口内开始录制。"}});
+        return;
+    }
+    resumeMacros=engine->Enabled();
+    engine->Disable();
+    try {
+        recorder=std::make_unique<Recorder>();
+        recorder->Start(window,message.value("keyboard",false),message.value("mouse",false));
+    } catch(const std::exception&) {
+        EndRecording(false);
+        ReplyRecording({{"type","record-error"},{"message","无法开始录制，请检查录制选项后重试。"}});
+        return;
+    }
+    SetWindowTextW(window,L"正在录制 · Esc 停止 · 按键助手");
+    UpdateTrayIcon(window);
+    ReplyRecording({{"type","record-started"}});
+    recordingTimerActive=SetTimer(window,recordingTimerId,33,nullptr)!=0;
+}
+
+void CheckRecording() {
+    if(!recorder) return;
+    if(const auto reason=recorder->StopReason()) EndRecording(true,reason);
+    else if(auto update=recorder->PreviewUpdate(); !update.is_null()) ReplyRecording(update);
+}
+
 void Message(const std::wstring& text) {
     if(text==L"close") { PostMessageW(window,closeChoiceMessage,0,0);return; }
     if(text==L"minimize") { ShowWindow(window,SW_MINIMIZE);return; }
@@ -286,13 +416,47 @@ void Message(const std::wstring& text) {
     const bool wasEnabled=engine->Enabled();
     try {
         auto message=Json::parse(Utf8(text));auto type=message.value("type",std::string());
+        if(type=="mouse-trail-clear") { mouseTrail.Clear();return; }
+        if(type=="mouse-trail-draw") {
+            if(checking || recorder || !IsWindowVisible(window) || IsIconic(window)) return;
+            try {
+                if (message.contains("bounds")) mouseTrail.Begin(window, message.at("bounds"));
+                mouseTrail.Draw(message.at("points"), message.value("replace", false));
+            } catch(const std::exception& error) {
+                mouseTrail.Clear();
+                logger.Write(true,std::string("鼠标轨迹预览失败：")+error.what());
+                ReplyRecording({{"type","mouse-trail-error"}});
+            }
+            return;
+        }
+        if(type=="record-start") { mouseTrail.Clear();StartRecording(message);return; }
+        if(type=="record-stop") { EndRecording(true);return; }
+        if(type=="record-cancel") { EndRecording(false);return; }
         if(type=="startup-check-result"&&checking) {
             RECT outer,inner;GetWindowRect(window,&outer);GetClientRect(window,&inner);
             message["nativeFrame"]=outer.right-outer.left==inner.right&&outer.bottom-outer.top==inner.bottom;
             message["resizeEdges"]=SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(outer.left+1,outer.top+1))==HTTOPLEFT&&SendMessageW(window,WM_NCHITTEST,0,MAKELPARAM(outer.right-2,outer.bottom-2))==HTBOTTOMRIGHT;
+            RECT webBounds{};
+            controller->get_Bounds(&webBounds);
+            message["resizeBorder"] = webBounds.left == resizeBorder && webBounds.top == resizeBorder &&
+                webBounds.right == inner.right - resizeBorder && webBounds.bottom == inner.bottom - resizeBorder;
+            constexpr UINT visibleChildren = CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT;
+            message["resizeBorderReceivesMouse"] =
+                ChildWindowFromPointEx(window, POINT{1, 1}, visibleChildren) == window &&
+                ChildWindowFromPointEx(window, POINT{inner.right - 2, inner.bottom - 2}, visibleChildren) == window &&
+                ChildWindowFromPointEx(window, POINT{inner.right / 2, inner.bottom / 2}, visibleChildren) != window;
+            const bool enlarged = SetWindowPos(window, nullptr, 0, 0, inner.right + 80, inner.bottom + 60,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT expanded{};
+            controller->get_Bounds(&expanded);
+            message["resizeUpdatesWebView"] = enlarged && expanded.right == webBounds.right + 80 &&
+                expanded.bottom == webBounds.bottom + 60;
+            SetWindowPos(window, nullptr, 0, 0, inner.right, inner.bottom,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             ShowWindow(window,SW_MINIMIZE);message["minimize"]=IsIconic(window)!=FALSE;ShowWindow(window,SW_RESTORE);
-            bool passed=true;for(const char* key:{"title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows","inputMethodSettings","triggerDispatchSettings","playbackVerified"}) passed=passed&&message.value(key,false);
-            passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("minimize",false);
+            bool passed=true;for(const char* key:{"title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows","programPickerReady","shortcutSettings","playbackVerified","recorderReady"}) passed=passed&&message.value(key,false);
+            passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("resizeBorder",false)&&
+                message.value("resizeBorderReceivesMouse",false)&&message.value("resizeUpdatesWebView",false)&&message.value("minimize",false);
             AtomicWrite(dataRoot/L"启动验收.json",message.dump(2));exitCode=passed?0:1;PostMessageW(window,WM_CLOSE,0,0);return;
         }
         if(type=="shortcut-get") { ReplyShortcut(false);return; }
@@ -303,28 +467,55 @@ void Message(const std::wstring& text) {
             return;
         }
         if(type=="macro-state") {
-            const auto methodName = message.value("inputMethod",std::string{});
-            auto method = InputMethod::KeybdEvent;
-            if (methodName == "sendInput") method = InputMethod::SendInput;
-            if (message.at("profile").value("playbackMode",std::string{}) == "quickInput") method = InputMethod::QuickInput;
-            engine->Apply(!checking&&message.value("enabled",false),ParseProfile(message.value("profile",Json::object())),method,
-                message.value("triggerDispatch",std::string{})=="queued" ? TriggerDispatch::Queued : TriggerDispatch::Immediate);
+            const bool enabled=!checking&&message.value("enabled",false);
+            engine->Apply(!recorder&&enabled,ParseProfile(message.value("profile",Json::object())),InputMethod::KeybdEvent);
+            if(recorder) resumeMacros=enabled;
             macroStateReady=true;
         }
     } catch(const std::exception& error) {
+        resumeMacros=false;
         engine->Disable();
         logger.Write(true,std::string("应用宏配置失败：")+error.what());
         if(browser) browser->PostWebMessageAsJson(LR"({"type":"macro-status","enabled":false,"message":"无法启用宏，请查看错误日志。"})");
     }
     if(wasEnabled!=engine->Enabled()) UpdateTrayIcon(window);
 }
+void UpdateWebViewBounds(HWND hwnd) {
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    // 窗口边缘留给 Win32 命中测试，WebView2 的子窗口只覆盖内容区。
+    InflateRect(&client, -resizeBorder, -resizeBorder);
+    controller->put_Bounds(client);
+}
 void Ready() {
     EventRegistrationToken token{};
     browser->AddWebResourceRequestedFilter((origin+L"/*").c_str(),COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     browser->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>([](ICoreWebView2*,ICoreWebView2WebResourceRequestedEventArgs* args)->HRESULT { return Request(args); }).Get(),&token);
     browser->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>([](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT { LPWSTR text=nullptr;if(SUCCEEDED(args->TryGetWebMessageAsString(&text))) { Message(text);CoTaskMemFree(text); }return S_OK; }).Get(),&token);
-    browser->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>([](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT { LPWSTR uri=nullptr;args->get_Uri(&uri);std::wstring value=uri?uri:L"";CoTaskMemFree(uri);if(value.rfind(origin+L"/",0)!=0) args->put_Cancel(TRUE);return S_OK; }).Get(),&token);
-    browser->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT { args->put_Handled(TRUE);return S_OK; }).Get(),&token);
+    browser->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>([](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT {
+        LPWSTR uri=nullptr;args->get_Uri(&uri);std::wstring value=uri?uri:L"";CoTaskMemFree(uri);
+        if(value.rfind(origin+L"/",0)!=0) args->put_Cancel(TRUE);
+        else EndRecording(false);
+        return S_OK;
+    }).Get(),&token);
+    browser->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*)->HRESULT {
+        EndRecording(false);
+        return S_OK;
+    }).Get(),&token);
+    browser->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>([](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT {
+        args->put_Handled(TRUE);
+        BOOL userInitiated=FALSE;
+        LPWSTR uri=nullptr;
+        args->get_IsUserInitiated(&userInitiated);
+        args->get_Uri(&uri);
+        constexpr wchar_t website[]=L"https://macro.215656.xyz/";
+        if(userInitiated && uri && wcscmp(uri,website)==0) {
+            if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",website,nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                logger.Write(true,"无法打开按键助手官网。");
+        }
+        CoTaskMemFree(uri);
+        return S_OK;
+    }).Get(),&token);
     ComPtr<ICoreWebView2Settings> settings;browser->get_Settings(&settings);settings->put_AreDevToolsEnabled(FALSE);settings->put_AreDefaultContextMenusEnabled(FALSE);
     engine->OnStatus([](bool enabled,const std::string& message) { if(browser) browser->PostWebMessageAsJson(Wide(Json{{"type","macro-status"},{"enabled",enabled},{"message",message}}.dump()).c_str()); });
     if(checking) browser->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
@@ -342,78 +533,49 @@ void Ready() {
                 await document.fonts.ready;
                 await until(()=>!byId('enable-macros').disabled);
                 const state=await readState();
-                const dialog=byId('shortcut-dialog'),method=byId('input-method'),save=byId('shortcut-save');
+                const list=byId('macro-list');
+                const count=list.childElementCount;
+                const selectedIndex=()=>Array.from(list.children).findIndex(row=>row.getAttribute('aria-current')==='true');
+                const originalIndex=selectedIndex();
+                byId('add-macro').dispatchEvent(new MouseEvent('contextmenu',{button:2,cancelable:true}));
+                const added=list.childElementCount===count+1 && selectedIndex()===count;
+                const panel=byId('recorder'),start=byId('record-start');
+                const inlineRecorder=added && Number(byId('macro-count').textContent)===count+1 &&
+                    panel.matches('#editor section') && panel.getClientRects().length>0 &&
+                    !document.querySelector('dialog[open],#open-recorder') &&
+                    panel.contains(start) && start.getClientRects().length>0 && !start.disabled &&
+                    byId('capture-keyboard').checked && byId('capture-mouse').checked;
+                if(added) {
+                    byId('record-cancel').click();
+                    if(originalIndex>=0 && selectedIndex()!==originalIndex) list.children[originalIndex].click();
+                }
+                const recorderReady=inlineRecorder && list.childElementCount===count &&
+                    Number(byId('macro-count').textContent)===count && selectedIndex()===originalIndex;
+                const dialog=byId('shortcut-dialog'),save=byId('shortcut-save');
                 byId('shortcut-settings').click();
                 await until(()=>!save.disabled);
-                const dispatch=byId('trigger-dispatch');
-                const initialDispatch=state.triggerDispatch==='queued'?'queued':'immediate';
-                const otherDispatch=initialDispatch==='queued'?'immediate':'queued';
-                const dispatchVisible=!byId('trigger-dispatch-row').hidden && dispatch.value===initialDispatch && dispatch.options.length===2;
-                const activeProfile=state.profiles.find(item=>item.id===state.selectedProfile)||state.profiles[0];
-                const initialMethod=normalizedInputMethod(activeProfile.inputMethod??state.inputMethod);
-                const otherMethod=initialMethod==='sendInput'?'keybd_event':'sendInput';
-                const inputIsGlobal=dialog.contains(method);
-                dispatch.value=otherDispatch;
+                const shortcutSettings=dialog.open && !byId('trigger-dispatch-row');
                 save.click();
                 await until(()=>!dialog.open);
-                const saved=await readState();
-                byId('shortcut-settings').click();
-                await until(()=>!save.disabled);
-                const dispatchReopened=dispatch.value===otherDispatch;
-                dispatch.value=initialDispatch;
-                byId('shortcut-cancel').click();
-                const afterCancel=await readState();
                 byId('profile-program').click();
-                byId('program-other-settings').click();
-                const initialOk=!inputIsGlobal && method.value===initialMethod && Array.from(method.options,o=>o.value).join(',')==='keybd_event,sendInput,quickInput';
-                method.value=otherMethod;
-                method.dispatchEvent(new Event('change'));
-                let profileSaved=false;
-                for(let i=0;i<40&&!profileSaved;i++){
-                    await new Promise(r=>setTimeout(r,50));
-                    const profiles=(await readState()).profiles;
-                    profileSaved=profiles.find(item=>item.id===activeProfile.id)?.inputMethod===otherMethod
-                        && state.profiles.filter(item=>item.id!==activeProfile.id).every(item=>{
-                            const expected=normalizedInputMethod(item.inputMethod??state.inputMethod);
-                            return profiles.find(saved=>saved.id===item.id)?.inputMethod===expected;
-                        });
-                }
-                const otherHint=byId('playback-hint').textContent;
-                method.value='quickInput';
-                method.dispatchEvent(new Event('change'));
-                await until(()=>byId('playback-hint').textContent.includes('键盘回收'));
-                const quickHint=byId('playback-hint').textContent;
-                await new Promise(r=>setTimeout(r,300));
-                const updated=(await readState()).profiles.find(p=>p.id===activeProfile.id);
-                byId('program-settings-dialog').close();
-                byId('program-other-settings').click();
-                const quickSelected=method.value==='quickInput' && method.selectedOptions[0].textContent==='键盘回收';
-                byId('program-settings-dialog').close();
-                byId('program-dialog').close();
+                const programPickerReady=byId('program-dialog').open && !!byId('program-list') &&
+                    !byId('program-other-settings') && !byId('program-settings-dialog');
+                byId('program-close').click();
                 byId('add-macro').click();
-                const editorRemoved=!Array.from(document.querySelectorAll('#sequence-keys button')).some(b=>b.textContent==='编辑键盘动作');
+                byId('add-manual-macro').click();
+                const playbackVerified=!Array.from(document.querySelectorAll('#sequence-keys button')).some(b=>b.textContent==='编辑键盘动作');
                 await new Promise(r=>setTimeout(r,300));
-                byId('profile-program').click();
-                byId('program-other-settings').click();
-                method.value=initialMethod;
-                method.dispatchEvent(new Event('change'));
-                await new Promise(r=>setTimeout(r,300));
-                const standard=(await readState()).profiles.find(p=>p.id===activeProfile.id);
-                const distinctHints=new Set([otherHint,quickHint,byId('playback-hint').textContent]).size===3;
-                const playbackVerified=quickSelected && distinctHints && editorRemoved &&
-                    updated.playbackMode==='quickInput' && updated.inputMethod===otherMethod &&
-                    standard.playbackMode==='standard' && standard.inputMethod===initialMethod;
                 const restored=await writeState(state);
                 const windows=await(await fetch('/api/windows')).json();
                 report({title:document.title==='按键助手',fonts:document.fonts.size===0,controls:!byId('enable-macros').disabled,
                     macroDisabled:state.macroEnabled===false,demoDisabled:!location.search.includes('dev='),
                     apiSave:restored.ok,apiWindows:Array.isArray(windows.windows),
-                    inputMethodSettings:initialOk&&profileSaved,playbackVerified,
-                    triggerDispatchSettings:dispatchVisible&&dispatchReopened&&saved.triggerDispatch===otherDispatch&&afterCancel.triggerDispatch===otherDispatch});
+                    programPickerReady,playbackVerified,recorderReady,
+                    shortcutSettings});
             } catch(e) { report({error:String(e)}); }
         })())JS",nullptr);return S_OK;
     }).Get(),&token);
-    RECT bounds;GetClientRect(window,&bounds);controller->put_Bounds(bounds);
+    UpdateWebViewBounds(window);
     browser->Navigate((origin+L"/?desktop=1").c_str());
     if(!checking) AddTrayIcon(window);
 }
@@ -423,6 +585,8 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) {
         return 0;
     }
     if(message==closeChoiceMessage) {
+        mouseTrail.Clear();
+        EndRecording(true);
         ChooseCloseAction(hwnd);
         return 0;
     }
@@ -440,20 +604,69 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) {
         return 0;
     }
     if(message==WM_NCCALCSIZE&&wParam) return 0;
-    if(message==WM_NCHITTEST) { RECT rect;GetWindowRect(hwnd,&rect);int x=GET_X_LPARAM(lParam)-rect.left,y=GET_Y_LPARAM(lParam)-rect.top;bool l=x<8,r=x>=rect.right-rect.left-8,t=y<8,b=y>=rect.bottom-rect.top-8;return t&&l?HTTOPLEFT:t&&r?HTTOPRIGHT:b&&l?HTBOTTOMLEFT:b&&r?HTBOTTOMRIGHT:l?HTLEFT:r?HTRIGHT:t?HTTOP:b?HTBOTTOM:HTCLIENT; }
-    if(message==WM_GETMINMAXINFO) { auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={760,560};return 0; }
+    if(message==WM_NCHITTEST) { RECT rect;GetWindowRect(hwnd,&rect);int x=GET_X_LPARAM(lParam)-rect.left,y=GET_Y_LPARAM(lParam)-rect.top;bool l=x<resizeBorder,r=x>=rect.right-rect.left-resizeBorder,t=y<resizeBorder,b=y>=rect.bottom-rect.top-resizeBorder;return t&&l?HTTOPLEFT:t&&r?HTTOPRIGHT:b&&l?HTBOTTOMLEFT:b&&r?HTBOTTOMRIGHT:l?HTLEFT:r?HTRIGHT:t?HTTOP:b?HTBOTTOM:HTCLIENT; }
+    if(message==WM_GETMINMAXINFO) { auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={initialWindowWidth,initialWindowHeight};return 0; }
     if(message==WM_SYSCOMMAND&&(wParam&0xfff0)==SC_MAXIMIZE) return 0;
-    if(message==WM_SIZE&&controller) { RECT rect;GetClientRect(hwnd,&rect);controller->put_Bounds(rect);return 0; }
-    if(message==queuedTriggerMessage) { engine->DrainTriggers();return 0; }
-    if(message==WM_TIMER) { engine->Tick();if(wParam==2) Fail("窗口启动验收超时");return 0; }
+    if(message==WM_DISPLAYCHANGE || (message==WM_SHOWWINDOW&&!wParam)) mouseTrail.Clear();
+    if(message==WM_SIZE&&controller) {
+        if(wParam==SIZE_MINIMIZED) { mouseTrail.Clear();EndRecording(true,"窗口已最小化，录制已停止。"); }
+        if(wParam!=SIZE_MINIMIZED) UpdateWebViewBounds(hwnd);
+        return 0;
+    }
+    if(message==WM_TIMER) {
+        if(wParam==1) {
+            engine->Tick();
+            if(!recordingTimerActive) CheckRecording();
+        } else if(wParam==recordingTimerId) {
+            if(recordingTimerActive) CheckRecording();
+        } else if(wParam==2) Fail("窗口启动验收超时");
+        return 0;
+    }
     if(message==WM_HOTKEY && toggleHotkeyId && wParam==static_cast<WPARAM>(toggleHotkeyId)) {
         ToggleMacros();
         return 0;
     }
-    if(message==WM_CLOSE) { engine->Disable();if(controller) controller->Close();browser.Reset();controller.Reset();DestroyWindow(hwnd);return 0; }
+    if(message==WM_CLOSE) { mouseTrail.Clear();recorder.reset();engine->Disable();if(controller) controller->Close();browser.Reset();controller.Reset();DestroyWindow(hwnd);return 0; }
     if(message==WM_DESTROY) { if(!checking) RemoveTrayIcon(hwnd);if(toggleHotkeyId) UnregisterToggle(toggleHotkeyId,toggleKey);PostQuitMessage(exitCode);return 0; }
     return DefWindowProcW(hwnd,message,wParam,lParam);
 }
+HWND CreateMainWindow(HINSTANCE instance) {
+    WNDCLASSW cls{};
+    cls.hInstance = instance;
+    cls.lpfnWndProc = Procedure;
+    cls.lpszClassName = L"KeyboardMacroNative";
+    cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    cls.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    RegisterClassW(&cls);
+    const int x = (GetSystemMetrics(SM_CXSCREEN) - initialWindowWidth) / 2;
+    const int y = (GetSystemMetrics(SM_CYSCREEN) - initialWindowHeight) / 2;
+    HWND hwnd = CreateWindowExW(0, cls.lpszClassName, L"按键助手",
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU,
+        x, y, initialWindowWidth, initialWindowHeight, nullptr, nullptr, instance, nullptr);
+    if (!hwnd) throw std::runtime_error("创建窗口失败");
+    return hwnd;
+}
+
+void CheckMainWindowSize(HINSTANCE instance) {
+    const HWND hwnd = CreateMainWindow(instance);
+    RECT initial{}, larger{};
+    GetWindowRect(hwnd, &initial);
+    MINMAXINFO limits{};
+    SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&limits));
+    const int width = initial.right - initial.left;
+    const int height = initial.bottom - initial.top;
+    const LRESULT corner = SendMessageW(hwnd, WM_NCHITTEST, 0,
+        MAKELPARAM(initial.right - 2, initial.bottom - 2));
+    const bool enlarged = SetWindowPos(hwnd, nullptr, 0, 0, width + 80, height + 60,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) && GetWindowRect(hwnd, &larger) &&
+        larger.right - larger.left == width + 80 && larger.bottom - larger.top == height + 60;
+    DestroyWindow(hwnd);
+    Require(limits.ptMinTrackSize.x == width && limits.ptMinTrackSize.y == height,
+        "窗口最小尺寸与默认尺寸不一致");
+    Require(corner == HTBOTTOMRIGHT && enlarged, "窗口无法从边缘放大");
+}
+
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
     int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
@@ -467,7 +680,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         logger.root=override.empty()?LocalData()/L"按键助手"/L"logs":dataRoot/L"logs";
         logger.Write(false,"C++ 主程序启动，不加载 .NET 或 Python");
         if(simulateFailure) throw std::runtime_error("已触发 C++ 可控失败测试");
-        if(selfTest) { for(const auto& asset:assets) Require(!Resource(asset.id).empty(),"内嵌资源为空");Require(!Resource(107).empty(),"许可证缺失");SelfTest(dataRoot,logger);CheckWebViewStartup(dataRoot,logger);return 0; }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if(selfTest) { for(const auto& asset:assets) Require(!Resource(asset.id).empty(),"内嵌资源为空");Require(!Resource(107).empty(),"许可证缺失");SelfTest(dataRoot,logger);Recorder::SelfCheck();Require(MouseTrail::CheckPixels(),"鼠标轨迹覆盖层坐标或连续性错误");CheckWebViewStartup(dataRoot,logger);CheckMainWindowSize(instance);return 0; }
         CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         if(dialogCheck) { Json receipt;int selected=WebViewGuide([] { return false; },true,&receipt);receipt["cancel_exits"]=selected==IDCANCEL;AtomicWrite(dataRoot/L"WebView2引导窗口验收.json",receipt.dump(2));for(const auto& item:receipt.items()) if(!item.value().get<bool>()) return 1;CoUninitialize();return 0; }
         Handle instanceMutex(!checking?CreateMutexW(nullptr,FALSE,L"Local\\KeyboardMacroNativeInstance"):nullptr);
@@ -476,11 +690,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         if(!EnsureWebView(logger)) { CoUninitialize();return 0; }
         if(override.empty()&&MigrateConfig(dataRoot,LocalData()/L"键盘宏"/L"配置.json")) logger.Write(false,"旧配置已复制到程序同目录，原文件保留");
         backend=std::make_unique<Backend>(dataRoot,logger);engine=std::make_unique<Engine>(logger);
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        WNDCLASSW cls{};cls.hInstance=instance;cls.lpfnWndProc=Procedure;cls.lpszClassName=L"KeyboardMacroNative";cls.hCursor=LoadCursor(nullptr,IDC_ARROW);cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&cls);
-        window=CreateWindowExW(0,cls.lpszClassName,L"按键助手",WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_SYSMENU,(GetSystemMetrics(SM_CXSCREEN)-1430)/2,(GetSystemMetrics(SM_CYSCREEN)-860)/2,1430,860,nullptr,nullptr,instance,nullptr);
-        if(!window) throw std::runtime_error("创建窗口失败");
-        engine->OnQueuedTrigger([] { return PostMessageW(window,queuedTriggerMessage,0,0)!=FALSE; });
+        window = CreateMainWindow(instance);
         if(!checking) {
             try {
                 std::ifstream closeSettings(dataRoot/L"关闭方式.json");

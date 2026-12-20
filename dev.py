@@ -135,7 +135,7 @@ def main():
     parser.add_argument('--port', type=int, default=47843)
     args = parser.parse_args()
     log('开始检查界面开发入口')
-    for name in ('index.html', 'style.css', 'sidebar.css', 'window.css', 'fonts.css', 'app.js'):
+    for name in ('index.html', 'style.css', 'sidebar.css', 'window.css', 'fonts.css', 'app.js', 'recorder.js', 'recorder.css'):
         if not (ROOT / name).is_file():
             log('缺少界面文件：' + name, error=True)
             print('缺少界面文件：' + name, file=sys.stderr)
@@ -188,7 +188,7 @@ def main():
                 self.end_headers()
                 self.wfile.write(payload)
                 return
-            if path not in ('/style.css', '/sidebar.css', '/window.css', '/fonts.css', '/app.js', '/favicon.ico'):
+            if path not in ('/style.css', '/sidebar.css', '/window.css', '/fonts.css', '/app.js', '/recorder.js', '/recorder.css', '/favicon.ico'):
                 self.send_error(404)
                 return
             super().do_GET()

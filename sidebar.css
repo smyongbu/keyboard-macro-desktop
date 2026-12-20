@@ -18,13 +18,13 @@
 }
 
 .behavior-switch {
-  display: grid;
+  display: flex;
   flex: 1;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   min-width: 0;
 }
 
 .behavior-switch button {
+  flex: 1 0 auto;
   min-width: 0;
   border-radius: 0;
   color: var(--muted);
@@ -32,19 +32,16 @@
   white-space: nowrap;
 }
 
-.behavior-switch button + button {
+.behavior-switch > button {
   margin-left: -1px;
-}
-
-.behavior-switch button:first-child {
-  border-radius: 6px 0 0 6px;
 }
 
 .behavior-switch button:last-child {
   border-radius: 0 6px 6px 0;
 }
 
-.behavior-switch button[aria-pressed="true"] {
+.behavior-switch > button[aria-pressed="true"],
+.execution-option:has([aria-pressed="true"]) {
   z-index: 1;
   border-color: #9bc4ad;
   background: var(--soft);
@@ -86,7 +83,9 @@ textarea::placeholder {
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 10px 4px;
-  min-height: 50px;
+  --step-height: 50px;
+  --gap-width: 31px;
+  min-height: var(--step-height);
   margin: 14px 0 26px;
 }
 
@@ -132,6 +131,7 @@ textarea::placeholder {
 
 .sequence-step {
   display: inline-flex;
+  min-height: var(--step-height);
   flex: 0 0 auto;
   align-items: flex-start;
   gap: 4px;
@@ -181,6 +181,7 @@ textarea::placeholder {
 }
 
 .sequence-hold,
+.sequence-repeat-gap,
 .sequence-gap {
   color: var(--muted);
   font-size: 9px;
@@ -190,7 +191,7 @@ textarea::placeholder {
 
 .sequence-gap {
   align-self: flex-start;
-  min-width: 31px;
+  min-width: var(--gap-width);
   margin-top: 13px;
   text-align: center;
 }
@@ -219,9 +220,15 @@ textarea::placeholder {
   gap: 4px;
 }
 
-.sequence-keys.repeat-keys {
-  min-height: 34px;
-  gap: 10px 12px;
+/* 各触发方式共用按键和间隔的占位，切换时保持换行位置。 */
+.sequence-keys.advanced-editing {
+  --step-height: 63px;
+  --gap-width: 34px;
+}
+
+.sequence-keys:not(.repeat-keys) .sequence-step:has(> .sequence-key-group:only-child)::after {
+  content: "";
+  width: var(--gap-width);
 }
 
 .sequence-advanced {
@@ -257,37 +264,24 @@ textarea::placeholder {
   margin-top: 4px;
 }
 
-.repeat-keys.advanced-editing .sequence-key-group {
-  gap: 4px;
-  padding-right: 5px;
-}
-
 .repeat-keys .sequence-key-group {
-  flex-direction: row;
-  gap: 4px;
-  padding-right: 5px;
-  border: 1px solid #d8e1db;
+  display: inline-grid;
+  grid-template-columns: auto var(--gap-width);
+  gap: 3px 4px;
+  justify-items: center;
   border-radius: 7px;
-  background: #fbfdfc;
-}
-
-.repeat-keys .sequence-key {
-  margin: -1px 0 -1px -1px;
+  background: #f5f9f6;
+  box-shadow: 0 0 0 1px #d8e1db;
 }
 
 .repeat-keys .sequence-hold,
-.repeat-keys .sequence-repeat-gap {
-  min-width: 16px;
-  color: var(--muted);
-  font-size: 9px;
-  line-height: 1;
-  text-align: center;
-  white-space: nowrap;
+.repeat-keys .sequence-hold-input {
+  grid-area: 2 / 1;
 }
 
-.repeat-keys .sequence-repeat-gap {
-  padding-left: 4px;
-  border-left: 1px solid #e0e7e2;
+.repeat-keys .sequence-repeat-gap,
+.repeat-keys .sequence-repeat-gap-input {
+  grid-area: 1 / 2;
 }
 
 .sequence-entry .timings label {
@@ -307,28 +301,103 @@ textarea::placeholder {
 .sequence-control-row .key-input {
   flex: 0 0 98px;
   min-width: 98px;
-  padding-right: 4px;
-  padding-left: 4px;
-  font-size: 11px;
+  padding-inline: 4px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
 }
 
-.repeat-source {
-  display: grid;
-  flex: 0 0 98px;
-  min-height: 34px;
-  place-items: center;
-  border: 1px solid #cfd9d2;
-  border-radius: 6px;
-  background: #f9faf9;
+.key-input::placeholder,
+.key-input:disabled {
   color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
+  opacity: 1;
 }
 
 .sequence-control-row .behavior-switch button {
   min-height: 34px;
   padding: 4px 2px;
   font-size: 10px;
+}
+
+.execution-option {
+  display: flex;
+  flex: 1 0 116px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px 0 0 6px;
+  color: var(--muted);
+}
+
+.execution-option button {
+  border: 0;
+  border-radius: 6px 0 0 6px;
+  color: inherit;
+  background: transparent;
+}
+
+.execution-option button[aria-pressed="true"] {
+  text-align: right;
+}
+
+.execution-option:has(button:focus-visible) {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.execution-option button:focus-visible {
+  outline: none;
+}
+
+#hold-repeat-settings {
+  --count-width: 42px;
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding-inline: 2px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+#execution-hint {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: calc(2px + var(--count-width) / 2);
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: #263d35;
+  color: white;
+  box-shadow: 0 2px 8px #193b2b24;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  pointer-events: none;
+}
+
+#execution-hint::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #263d35;
+}
+
+#hold-repeat-settings input {
+  appearance: textfield;
+  width: var(--count-width);
+  min-height: 26px;
+  padding: 2px 3px;
+  text-align: center;
+}
+
+#hold-repeat-settings input::-webkit-inner-spin-button,
+#hold-repeat-settings input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
 }
 
 .macro-enabled-toggle {
@@ -633,7 +702,7 @@ textarea::placeholder {
 }
 
 #program-settings-panel label { margin: 0; }
-#program-other-settings { margin-left: auto; }
+#program-dialog #program-close { margin-left: auto; }
 
 .program-toolbar {
   display: flex;
@@ -776,13 +845,13 @@ textarea::placeholder {
 }
 
 .section-head.macro-heading {
-  padding-inline: var(--sidebar-text-inset) 0;
+  padding-inline: 0;
 }
 
 .macro-add-heading {
   min-height: 32px;
   margin-block: -5px;
-  padding: 4px 8px;
+  padding: 4px calc(var(--sidebar-text-inset) - 1px);
   color: var(--green);
   font-size: 14px;
   font-weight: 500;
@@ -835,7 +904,7 @@ aside > .aside-label:first-child { margin-top: 0; }
 
 aside { --sidebar-text-inset: 7px; }
 
-.program-scope-row { padding-inline-start: var(--sidebar-text-inset); display: flex; align-items: center; gap: 6px; min-width: 0; }
+.program-scope-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .program-scope-row > .aside-label { flex: 0 0 auto; margin: 0; padding: 0; white-space: nowrap; font-size: 12px; }
 .program-scope-row > .profile-program { flex: 1; width: 0; min-width: 0; margin: 0; padding-inline: 6px; }
 
@@ -932,32 +1001,33 @@ aside { --sidebar-text-inset: 7px; }
   min-width: 4.75rem;
 }
 
-#program-settings-dialog .settings-row + .settings-row { margin-top: .75rem; }
-
-.program-settings-group {
-  padding: .75rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #f8faf8;
-}
-#program-settings-dialog .program-settings-group .settings-row {
-  padding: .5rem 0;
-  margin: 0;
-  border: 0;
-  background: transparent;
-}
-.program-settings-group .settings-copy {
-  flex: 0 1 auto;
-}
-.program-settings-group .settings-copy label,
-#program-settings-dialog .program-settings-group .hint {
-  margin: 0;
-}
-
 .playback-summary { align-self: center; overflow-wrap: anywhere; }
 
-#program-settings-dialog .playback-setting-label {
+.capture-field { position:relative; flex:1; min-width:0; display:flex }
+.capture-field #sequence:not(:placeholder-shown) { color:transparent; caret-color:transparent }
+#pending-keys { position:absolute; inset:3px 6px; display:flex; gap:4px; align-items:center; overflow:hidden; pointer-events:none }
+#pending-keys kbd { flex:none; font:inherit; font-size:13px; min-width:22px; text-align:center; line-height:23px; padding:0 5px; background:#f1f7f4; border:1px solid #cbded4; border-radius:5px; color:#184c39 }
+
+#add-macro-menu {
+  position: fixed;
+  inset: auto;
   margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
+  min-width: 136px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px #192c2526;
 }
+#add-macro-menu button {
+  display: block;
+  width: 100%;
+  min-height: 31px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  white-space: nowrap;
+}
+#add-macro-menu button:is(:hover, :focus-visible) { background: var(--soft); }

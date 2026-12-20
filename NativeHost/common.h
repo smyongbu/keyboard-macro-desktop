@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -135,6 +136,8 @@ inline unsigned Key(const std::string& text) {
         {"backspace",VK_BACK},{"delete",VK_DELETE},{"insert",VK_INSERT},{"home",VK_HOME},{"end",VK_END},
         {"pageup",VK_PRIOR},{"pagedown",VK_NEXT},{"up",VK_UP},{"down",VK_DOWN},{"left",VK_LEFT},{"right",VK_RIGHT},
         {"ctrl",VK_CONTROL},{"control",VK_CONTROL},{"shift",VK_SHIFT},{"alt",VK_MENU},{"win",VK_LWIN},{"meta",VK_LWIN},
+        {"capslock",VK_CAPITAL},{"numlock",VK_NUMLOCK},{"scrolllock",VK_SCROLL},{"pause",VK_PAUSE},
+        {"printscreen",VK_SNAPSHOT},{"contextmenu",VK_APPS},
         {"numadd",VK_ADD},{"numsubtract",VK_SUBTRACT},{"nummultiply",VK_MULTIPLY},{"numdivide",VK_DIVIDE},{"numdecimal",VK_DECIMAL}};
     auto found = values.find(key); return found == values.end() ? 0 : found->second;
 }
@@ -148,10 +151,81 @@ inline std::vector<unsigned> Keys(const std::string& text, bool distinct = true)
     return result;
 }
 struct Step { std::vector<unsigned> keys; int hold = 30, gap = 50; };
-enum class KeyAction { Down, Up, Wait };
-struct PlaybackEvent { KeyAction action; unsigned key; int delay; };
-struct Macro { int id = 0; bool enabled = true; std::string behavior, trigger; unsigned triggerKey = 0; std::vector<unsigned> modifiers; std::vector<Step> steps; std::vector<PlaybackEvent> playback; };
+enum class KeyAction { Down, Up, Wait, MouseDown, MouseUp, Move, Wheel, HWheel };
+struct PlaybackEvent {
+    KeyAction action;
+    unsigned key; // 键盘虚拟键码，或鼠标的 DOM button 编号。
+    int delay;
+    int x = 0, y = 0, delta = 0;
+    bool operator==(const PlaybackEvent& other) const {
+        return action == other.action && key == other.key && delay == other.delay &&
+               x == other.x && y == other.y && delta == other.delta;
+    }
+};
+struct Macro {
+    int id = 0;
+    bool enabled = true;
+    std::string behavior, trigger;
+    int repeatCount = 0;
+    unsigned triggerKey = 0;
+    std::vector<unsigned> modifiers;
+    std::vector<Step> steps;
+    std::vector<PlaybackEvent> playback;
+    // 触发时仅复制引用，避免在低级键盘钩子里复制整段鼠标轨迹。
+    std::shared_ptr<const std::vector<PlaybackEvent>> recording;
+};
 struct Profile { std::wstring program; std::vector<Macro> macros; };
+inline int RecordingNumber(const Json& event, const char* field, int minimum = INT_MIN, int maximum = INT_MAX) {
+    const auto& number = event.at(field);
+    if (!number.is_number_integer() || (number.is_number_unsigned() && number.get<unsigned long long>() > INT_MAX) ||
+        number.get<long long>() < minimum || number.get<long long>() > maximum)
+        throw std::runtime_error(std::string("录制数值无效：") + field);
+    return number.get<int>();
+}
+inline std::vector<PlaybackEvent> ParseRecording(const Json& recording) {
+    const auto& events = recording.at("events");
+    if (!events.is_array() || events.size() > 60000) throw std::runtime_error("录制动作数量无效");
+    const bool preserveStart = recording.value("preserveStart", false);
+    const bool keyboard = recording.value("keyboard", true);
+    const bool mouse = recording.value("mouse", true);
+    int previous = 0;
+    std::vector<PlaybackEvent> result;
+    result.reserve(events.size());
+    for (const auto& source : events) {
+        const auto action = source.at("action").get<std::string>();
+        const bool isKey = action == "down" || action == "up";
+        if (isKey ? !keyboard : !mouse) continue;
+        // 新录制从开始计时，旧录制保留从首个生效动作起算的规则。
+        const int at = RecordingNumber(source, "at", previous);
+        PlaybackEvent event{KeyAction::Move, 0, result.empty() && !preserveStart ? 0 : at - previous};
+        previous = at;
+        if (isKey) {
+            event.action = action == "down" ? KeyAction::Down : KeyAction::Up;
+            event.key = source.contains("vk") ? static_cast<unsigned>(RecordingNumber(source, "vk", 8, 254))
+                                              : Key(source.at("key").get<std::string>());
+            if (!event.key || !MapVirtualKeyW(event.key, MAPVK_VK_TO_VSC)) throw std::runtime_error("录制按键无效");
+        } else {
+            event.x = RecordingNumber(source, "x");
+            event.y = RecordingNumber(source, "y");
+            if (action == "mouseDown" || action == "mouseUp") {
+                event.action = action == "mouseDown" ? KeyAction::MouseDown : KeyAction::MouseUp;
+                event.key = static_cast<unsigned>(RecordingNumber(source, "button", 0, 4));
+            } else if (action == "wheel" || action == "hWheel") {
+                event.action = action == "wheel" ? KeyAction::Wheel : KeyAction::HWheel;
+                event.delta = RecordingNumber(source, "delta");
+                if (!event.delta) throw std::runtime_error("滚轮距离无效");
+            } else if (action != "move") throw std::runtime_error("录制动作无效");
+        }
+        result.push_back(event);
+    }
+    if (result.empty()) throw std::runtime_error("请至少选择一种有动作的回放设备");
+    if (recording.contains("tailMs")) {
+        const int tail = RecordingNumber(recording, "tailMs", 0, 300000);
+        for (int remaining = tail; remaining > 0; remaining -= 60000)
+            result.push_back({KeyAction::Wait, 0, std::min(remaining, 60000)});
+    }
+    return result;
+}
 inline Profile ParseProfile(const Json& data) {
     Profile result;
     result.program = fs::path(Wide(data.value("program", std::string()))).filename().wstring();
@@ -164,6 +238,11 @@ inline Profile ParseProfile(const Json& data) {
         macro.enabled = item.value("enabled", true);
         macro.behavior = item.value("behavior", std::string("once"));
         if (macro.behavior != "once" && macro.behavior != "hold" && macro.behavior != "repeat" && macro.behavior != "latch") throw std::runtime_error("触发方式无效");
+        if (const auto count = item.find("repeatCount"); count != item.end()) {
+            if (!count->is_number_integer() || count->get<double>() < 0 || count->get<double>() > 9999)
+                throw std::runtime_error("循环次数需为 0 至 9999 的整数");
+            macro.repeatCount = count->get<int>();
+        }
         macro.trigger = item.value("trigger", std::string());
         auto trigger = Keys(macro.trigger, false);
         if (!trigger.empty()) { macro.triggerKey = trigger.back(); trigger.pop_back(); macro.modifiers = trigger; }
@@ -171,7 +250,14 @@ inline Profile ParseProfile(const Json& data) {
             if (!item["steps"].is_array() || item["steps"].size() > 10000) throw std::runtime_error("按键序列格式无效");
             for (const auto& source : item["steps"]) macro.steps.push_back({Keys(source.value("key", std::string())), std::clamp(source.value("hold",30),1,60000), std::clamp(source.value("gap",50),0,60000)});
         }
-        if (item.contains("playback")) {
+        if (item.contains("recording") && !item.at("recording").is_null()) {
+            if (macro.behavior != "once" && macro.behavior != "hold" && macro.behavior != "latch") throw std::runtime_error("录制宏触发方式无效");
+            const auto& recording = item.at("recording");
+            const auto& events = recording.at("events");
+            // 待录制的宏可保存触发设置，但还没有可执行的动作。
+            if (events.is_array() && events.empty()) continue;
+            macro.recording = std::make_shared<const std::vector<PlaybackEvent>>(ParseRecording(recording));
+        } else if (data.value("playbackMode", std::string{}) == "quickInput" && item.contains("playback")) {
             const auto& events = item.at("playback");
             if (!events.is_array() || events.size() > 60000) throw std::runtime_error("键盘动作数量无效");
             for (const auto& event : events) {

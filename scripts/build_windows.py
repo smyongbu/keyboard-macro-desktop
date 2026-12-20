@@ -14,7 +14,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = '3.13.15'
 PYTHON_SHA256 = 'd1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf'
-FILES = ('index.html', 'app.js', 'style.css', 'sidebar.css', 'window.css', 'fonts.css',
+FILES = ('index.html', 'app.js', 'style.css', 'sidebar.css', 'window.css', 'fonts.css', 'recorder.js', 'recorder.css',
          'dev.py', 'diagnose.py', 'performance.py', 'test_performance.py')
 
 
