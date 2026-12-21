@@ -14,7 +14,11 @@ def main():
     env={**os.environ,'KEYBOARD_MACRO_DATA_ROOT':str(data)}
     for mode in [['--check'],['--webview-dialog-check'],['--startup-check']]:
         result=subprocess.run([str(exe),*mode],cwd=alone,env=env,timeout=90)
-        if result.returncode:raise RuntimeError(f'{mode} 失败：{result.returncode}，查看 {data}')
+        if result.returncode:
+            receipt_path = data / '启动验收.json'
+            if receipt_path.is_file():
+                print(receipt_path.read_text(encoding='utf-8'), flush=True)
+            raise RuntimeError(f'{mode} 失败：{result.returncode}，查看 {data}')
     receipt=json.loads((data/'启动验收.json').read_text(encoding='utf-8'))
     preflight=json.loads((data/'WebView2检测验收.json').read_text(encoding='utf-8'));assert all(preflight.values())
     guide=json.loads((data/'WebView2引导窗口验收.json').read_text(encoding='utf-8'));assert all(guide.values())

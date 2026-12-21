@@ -669,14 +669,16 @@ void Message(const std::wstring& text) {
             const std::vector<LRESULT> expected{HTTOPLEFT, HTTOP, HTTOP, HTLEFT, HTLEFT};
             message["webResizeCommands"] = checkedResizeCommands == expected;
             message["firstFrame"] = firstFrameShown && IsWindowVisible(window) && message.value("profileReady",false);
+            // 程序化缩放用于验收 WebView 布局，避免 CI 小屏幕的最大跟踪尺寸限制测试窗口。
+            constexpr UINT checkResizeFlags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING;
             const bool enlarged = SetWindowPos(window, nullptr, 0, 0, inner.right + 80, inner.bottom + 60,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                checkResizeFlags);
             RECT expanded{};
             controller->get_Bounds(&expanded);
             message["resizeUpdatesWebView"] = enlarged && expanded.right == webBounds.right + 80 &&
                 expanded.bottom == webBounds.bottom + 60;
             SetWindowPos(window, nullptr, 0, 0, inner.right, inner.bottom,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                checkResizeFlags);
             ShowWindow(window,SW_MINIMIZE);message["minimize"]=IsIconic(window)!=FALSE;ShowWindow(window,SW_RESTORE);
             bool passed=true;for(const char* key:{"firstFrame","title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows","programPickerReady","shortcutSettings","playbackVerified","recorderReady"}) passed=passed&&message.value(key,false);
             passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("webViewReservesResizeEdges",false)&&
@@ -963,12 +965,14 @@ void CheckMainWindowSize(HINSTANCE instance) {
     const bool nativeResizeArea = client.right - content.right == resizeBorder &&
         client.bottom - content.bottom == resizeBorder && content.left == 0 && content.top == 0;
     const bool enlarged = SetWindowPos(hwnd, nullptr, 0, 0, width + 80, height + 60,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) && GetWindowRect(hwnd, &larger) &&
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) && GetWindowRect(hwnd, &larger) &&
         larger.right - larger.left == width + 80 && larger.bottom - larger.top == height + 60;
     DestroyWindow(hwnd);
     Require(limits.ptMinTrackSize.x == width && limits.ptMinTrackSize.y == height,
         "窗口最小尺寸与默认尺寸不一致");
-    Require(edges && enlarged && nativeResizeArea, "窗口边缘缩放或原生缩放区域异常");
+    Require(edges, "八个窗口边缘的缩放命中异常");
+    Require(nativeResizeArea, "WebView 未留出原生缩放区域");
+    Require(enlarged, "程序化扩大窗口后尺寸不符");
 }
 
 }
