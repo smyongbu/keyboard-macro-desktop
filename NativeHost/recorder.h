@@ -57,16 +57,26 @@ class Recorder {
         if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) return "Num" + std::to_string(key - VK_NUMPAD0);
         if (key >= VK_F1 && key <= VK_F24) return "F" + std::to_string(key - VK_F1 + 1);
         switch (key) {
-            case VK_LCONTROL: case VK_RCONTROL: return "Ctrl";
-            case VK_LMENU: case VK_RMENU: return "Alt";
-            case VK_LSHIFT: case VK_RSHIFT: return "Shift";
-            case VK_LWIN: case VK_RWIN: return "Win";
+            case VK_LCONTROL: return "LCtrl";
+            case VK_RCONTROL: return "RCtrl";
+            case VK_LMENU: return "LAlt";
+            case VK_RMENU: return "RAlt";
+            case VK_LSHIFT: return "LShift";
+            case VK_RSHIFT: return "RShift";
+            case VK_LWIN: return "LWin";
+            case VK_RWIN: return "RWin";
             case VK_UP: return "Up";
             case VK_DOWN: return "Down";
             case VK_LEFT: return "Left";
             case VK_RIGHT: return "Right";
             case VK_SPACE: return "Space";
             case VK_RETURN: return "Enter";
+            case NumpadEnterKey: return "NumEnter";
+            case VK_ADD: return "NumAdd";
+            case VK_SUBTRACT: return "NumSubtract";
+            case VK_MULTIPLY: return "NumMultiply";
+            case VK_DIVIDE: return "NumDivide";
+            case VK_DECIMAL: return "NumDecimal";
         }
         const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
         wchar_t name[64]{};
@@ -142,9 +152,9 @@ class Recorder {
             }
             if (input != ShortcutInput::Ignore) return true;
         }
-        if (!keyboard || data.vkCode < VK_BACK || data.vkCode > 254 ||
-                !MapVirtualKeyW(data.vkCode, MAPVK_VK_TO_VSC)) return false;
-        Append({Elapsed(data.time), down ? Kind::Down : Kind::Up, static_cast<int>(data.vkCode), {}});
+        const auto key = PhysicalKey(data);
+        if (!keyboard || !IsRecordableKey(key)) return false;
+        Append({Elapsed(data.time), down ? Kind::Down : Kind::Up, static_cast<int>(key), {}});
         return false;
     }
 

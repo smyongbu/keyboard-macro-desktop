@@ -66,7 +66,7 @@ function createMacroRecorder() {
 
   function actionLabel(action) {
     const first = action[0], last = action.at(-1);
-    if (isKey(first)) return sequenceKeyLabel(first.key);
+    if (isKey(first)) return sequenceKeyLabel(recordedKeyName(first));
     if (first.action === 'mouseDown') return mouseButtons[first.button] + '  (' + first.x + ', ' + first.y + ')';
     if (first.action === 'move') return '移动至 (' + last.x + ', ' + last.y + ')';
     const direction = first.action === 'wheel' ? (first.delta > 0 ? '上' : '下') : (first.delta > 0 ? '右' : '左');
@@ -221,7 +221,7 @@ function createMacroRecorder() {
       return input;
     }
     $('motion-error').textContent = '';
-    const keyInput = field('key', key, first.key);
+    const keyInput = field('key', key, sequenceKeyLabel(recordedKeyName(first)));
     const mouseButton = field('button', first.action === 'mouseDown');
     mouseButton.selectedIndex = first.button ?? 0;
     const delta = field('delta', wheel, first.delta);
@@ -261,8 +261,8 @@ function createMacroRecorder() {
       event.preventDefault();
       const name = physicalKeyName(event);
       if (name && !event.repeat) {
-        nextKey = {key: name, vk: virtualKey(event)};
-        keyInput.value = name;
+        nextKey = {key: name, vk: virtualKey(event, name)};
+        keyInput.value = sequenceKeyLabel(name);
         updateRestore();
       }
     };
@@ -312,9 +312,7 @@ function createMacroRecorder() {
   }
   function capLabel(event) {
     if (isKey(event)) {
-      const name = sequenceKeyLabel(event.key);
-      if ([160, 162, 164, 91].includes(event.vk)) return '左 ' + name;
-      if ([161, 163, 165, 92].includes(event.vk)) return '右 ' + name;
+      const name = sequenceKeyLabel(recordedKeyName(event));
       return name.length === 1 ? name.toUpperCase() : name;
     }
     if (event.action === 'move') return '移动';
@@ -715,7 +713,7 @@ function createMacroRecorder() {
         elapsed += (now - previous) * rate;
         previous = now;
         setPosition(Math.min(duration, Math.floor(elapsed)));
-        let output = '';
+        const output = [];
         while (index < events.length && events[index].at - origin <= position) {
           const event = events[index++];
           if (holdingLast && isRelease(event) && identity(event) === identity(lastPress)) continue;
@@ -723,10 +721,10 @@ function createMacroRecorder() {
           if (!testing && !isKey(event)) path.add(event);
           if (event === lastPress) holdingLast = true;
           const action = starts.get(event);
-          if (testing && action) output += isKey(event) ? encodeCapturedKey(event.key) : '[' + actionLabel(action) + ']';
+          if (testing && action) output.push(isKey(event) ? sequenceKeyLabel(recordedKeyName(event)) : actionLabel(action));
         }
         path.flush();
-        if (output) insertTestText(output);
+        if (output.length) appendTestKeys(...output);
         if (position === duration && (!loop || remaining === 1)) {
           if (holdingLast) return;
           clearPath();
@@ -770,7 +768,7 @@ function createMacroRecorder() {
   function renderPage(item) {
     const next = item?.recording ? item : null;
     if (target === next) return;
-    if (next && !next.recording.events.length) $('test-output').value = '';
+    if (next && !next.recording.events.length) clearTestKeys();
     if (desktopBridge && capturing()) send('record-cancel');
     target = next;
     draft = pendingEdits.get(next) ?? null;
@@ -796,6 +794,8 @@ function createMacroRecorder() {
     cancelAnimationFrame(clock);
     clearTimeout(bridgeTimeout);
     const setupPage = next === 'setup', review = next === 'review', saved = next === 'saved';
+    const simulate = $('simulate-trigger');
+    if (simulate) simulate.hidden = !saved;
     const active = capturing();
     const axis = $('timeline');
     if (active && axis.parentElement !== pad) {
@@ -819,7 +819,7 @@ function createMacroRecorder() {
     const recorded = next !== 'idle';
     footer.hidden = recorded;
     const deleteButton = $('delete-macro');
-    const deleteSlot = recorded ? $('macro-enabled-control').parentElement : footer.querySelector('.footer-actions');
+    const deleteSlot = recorded ? $('behavior').parentElement : footer.querySelector('.footer-actions');
     if (deleteButton.parentElement !== deleteSlot) deleteSlot.append(deleteButton);
     if (next === 'idle') return;
 
@@ -1039,12 +1039,23 @@ function createMacroRecorder() {
     });
   }
 
-  function virtualKey(event) {
-    const sides = {ControlLeft:162, ControlRight:163, ShiftLeft:160, ShiftRight:161, AltLeft:164, AltRight:165};
-    if (/^Key[A-Z]$/.test(event.code)) return event.code.charCodeAt(3);
-    if (/^Digit[0-9]$/.test(event.code)) return event.code.charCodeAt(5);
+  const specialKeyNames = {
+    91:'LWin', 92:'RWin', 160:'LShift', 161:'RShift', 162:'LCtrl', 163:'RCtrl',
+    164:'LAlt', 165:'RAlt', 106:'NumMultiply', 107:'NumAdd', 109:'NumSubtract',
+    110:'NumDecimal', 111:'NumDivide', 256:'NumEnter',
+  };
+  function recordedKeyName(event) {
+    if (event.vk >= 96 && event.vk <= 105) return 'Num' + (event.vk - 96);
+    return specialKeyNames[event.vk] ?? event.key;
+  }
+  function virtualKey(event, name = physicalKeyName(event)) {
+    if (/^Num[0-9]$/.test(name)) return 96 + Number(name.slice(3));
+    if (/^[a-z0-9]$/i.test(name)) return name.toUpperCase().charCodeAt(0);
+    for (const [vk, key] of Object.entries(specialKeyNames)) {
+      if (key === name) return Number(vk);
+    }
     const vk = event.keyCode;
-    return sides[event.code] ?? (vk >= 8 && vk <= 254 && vk !== 229 ? vk : undefined);
+    return vk >= 8 && vk <= 254 && vk !== 229 ? vk : undefined;
   }
   const elapsedTime = () => Math.min(maxTime, Math.round(performance.now() - startedAt));
   function onSegment(first, middle, last) {
@@ -1097,7 +1108,7 @@ function createMacroRecorder() {
     }
     if (desktopBridge || event.repeat || !$('capture-keyboard').checked) return;
     const key = physicalKeyName(event);
-    if (key) capture({action:event.type === 'keydown' ? 'down' : 'up', key, vk:virtualKey(event)});
+    if (key) capture({action:event.type === 'keydown' ? 'down' : 'up', key, vk:virtualKey(event, key)});
   }
 
   function captureMouse(event) {
@@ -1142,5 +1153,17 @@ function createMacroRecorder() {
   $('record-start').onclick = () => start();
   $('record-stop').onclick = () => stop();
   $('record-save').onclick = () => { if (draft) save(); };
-  return {renderPage, summary, preview};
+  function loopLabels(data) {
+    const mouse = new Set(), keyboard = new Set();
+    for (const event of data.events) {
+      if (data[device(event)] === false) continue;
+      if (event.action === 'down') keyboard.add(sequenceKeyLabel(recordedKeyName(event)));
+      if (event.action === 'move') mouse.add('鼠标移动');
+      if (event.action === 'mouseDown') mouse.add('鼠标' + mouseButtons[event.button]);
+      if (event.action === 'wheel') mouse.add('鼠标滚轮');
+      if (event.action === 'hWheel') mouse.add('水平滚轮');
+    }
+    return [...mouse, ...keyboard];
+  }
+  return {renderPage, summary, preview, loopLabels};
 }

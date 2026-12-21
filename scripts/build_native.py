@@ -1,10 +1,61 @@
 """本地构建 C++ 单文件版；Python 仅作为开发工具，不进入成品。"""
 from pathlib import Path
 import tempfile
+import base64, re
 import argparse, hashlib, json, os, subprocess, xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
-FILES=('index.html','style.css','sidebar.css','window.css','fonts.css','app.js','recorder.js','recorder.css')
+CSS = re.compile(r'<link rel="stylesheet" href="([a-z-]+[.]css)[?]v=[0-9]+">')
+SCRIPT = re.compile(r'<script src="([a-z-]+[.]js)[?]v=[0-9]+" defer></script>')
+
+
+def desktop_page(version):
+    """只为桌面版合并静态资源，保留加载顺序和内容安全策略。"""
+    page = (ROOT / 'index.html').read_text(encoding='utf-8-sig')
+    styles = CSS.findall(page)
+    scripts = SCRIPT.findall(page)
+    if not styles or scripts != ['recorder.js', 'app.js']:
+        raise ValueError('桌面版样式或脚本入口不完整。')
+    page = SCRIPT.sub('', CSS.sub('', page))
+    if '<link rel="stylesheet"' in page or '<script' in page:
+        raise ValueError('桌面版仍有未处理的资源。')
+
+    def inline(tag, filenames):
+        blocks, hashes = [], []
+        for name in filenames:
+            source = (ROOT / name).read_text(encoding='utf-8-sig')
+            if name == 'app.js':
+                token = "demo = params.get('dev') === '1'"
+                if source.count(token) != 1:
+                    raise ValueError('无法确认演示分支，拒绝构建。')
+                source = source.replace(token, 'demo = false')
+            if f'</{tag}' in source.lower():
+                raise ValueError(f'{name} 包含无法直接嵌入的结束标签。')
+            digest = base64.b64encode(hashlib.sha256(source.encode()).digest()).decode()
+            hashes.append(f"'sha256-{digest}'")
+            blocks.append(f'<{tag}>{source}</{tag}>')
+        return '\n'.join(blocks), ' '.join(hashes)
+
+    css, style_hashes = inline('style', styles)
+    js, script_hashes = inline('script', scripts)
+    replacements = {
+        '<html lang="zh-CN">': '<html lang="zh-CN" class="desktop-host starting" data-native>',
+        '<span id="app-version">开发网页</span>': f'<span id="app-version">{version}</span>',
+        "default-src 'self'": "default-src 'none'",
+        "script-src 'self'": f"script-src {script_hashes}",
+        "style-src 'self'": f"style-src {style_hashes}",
+        "connect-src 'self'": "connect-src 'none'",
+        '</head>': css + '\n</head>',
+        '</body>': js + '\n</body>',
+    }
+    for token, value in replacements.items():
+        if page.count(token) != 1:
+            raise ValueError(f'桌面模板标记缺失或重复：{token}')
+        page = page.replace(token, value)
+    if len(page.encode('utf-16-le')) >= 2 * 1024 * 1024:
+        raise ValueError('桌面页面超出 WebView2 内存导航大小限制。')
+    return page.encode('utf-8')
+
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -33,7 +84,6 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     props=ET.parse(ROOT/'Version.props')
     version=props.findtext('./PropertyGroup/Version')
-    header=['#pragma once','struct Asset { const char* path; int id; const char* type; };','inline const Asset assets[]={']
     resources=['#include <windows.h>']
     icon = (ROOT / 'assets/按键助手图标-v4.ico').as_posix()
     resources.append(f'1 ICON "{icon}"')
@@ -43,25 +93,9 @@ def main():
     licenses += '\nQuickInput 2026-11-26, keyboard branch of Input::State (adapted), ChiyukiGana/Quickinput\n' + (ROOT/'NativeHost/third_party/quickinput/LICENSE').read_text(encoding='utf-8')
     (out/'licenses.txt').write_text(licenses,encoding='utf-8')
     resources.append(f'107 RCDATA "{(out/"licenses.txt").as_posix()}"')
-    for i,name in enumerate(FILES,101):
-        if i >= 107:  # 107 为已有的许可证资源。
-            i += 1
-        data=(ROOT/name).read_text(encoding='utf-8-sig')
-        if name=='index.html':
-            version_label = '<span id="app-version">开发网页</span>'
-            if data.count(version_label) != 1:
-                raise ValueError('设置中的版本号位置缺失或重复。')
-            data = data.replace(version_label, f'<span id="app-version">{version}</span>')
-        if name=='app.js':
-            token="demo = params.get('dev') === '1'"
-            if data.count(token)!=1:raise ValueError('无法确认演示分支，拒绝构建。')
-            data=data.replace(token,'demo = false')
-        target=out/name;target.write_bytes(data.encode('utf-8'))
-        mime='text/html' if name.endswith('.html') else 'text/css' if name.endswith('.css') else 'application/javascript'
-        header.append(f'{{"/{name}",{i},"{mime}; charset=utf-8"}},')
-        if name=='index.html':header.append(f'{{"/",{i},"text/html; charset=utf-8"}},')
-        resources.append(f'{i} RCDATA "{target.as_posix()}"')
-    header.append('};');(out/'assets.h').write_text('\n'.join(header),encoding='utf-8')
+    page = out / 'index.html'
+    page.write_bytes(desktop_page(version))
+    resources.append(f'101 RCDATA "{page.as_posix()}"')
     numbers=','.join(version.split('.')+['0'])
     resources.append(f'''1 VERSIONINFO
 FILEVERSION {numbers}
@@ -72,14 +106,14 @@ BEGIN
  VALUE "ProductVersion", "{version}\\0"
  VALUE "ProductName", "按键助手\\0"
  VALUE "FileDescription", "按键助手 C++ 单文件版\\0"
- VALUE "OriginalFilename", "按键助手-{version}-win-x64-C++.exe\\0"
+ VALUE "OriginalFilename", "按键助手-{version}.exe\\0"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x804, 1200 END
 END''')
     (out/'app.rc').write_text('\n'.join(resources),encoding='utf-16')
     def run(cmd):subprocess.run([str(x) for x in cmd],cwd=out,env=env,check=True)
     run([sdk/'bin'/sdk_version/'x64/rc.exe','/nologo','/fo',out/'app.res',out/'app.rc'])
-    executable=out/f'按键助手-{version}-win-x64-C++.exe'
+    executable=out/f'按键助手-{version}.exe'
     run([vc/'bin/Hostx64/x64/cl.exe','/nologo','/std:c++17','/EHsc','/utf-8','/O2','/MT','/W4','/DUNICODE','/D_UNICODE',
          '/I'+str(web/'build/native/include'),'/I'+str(out),ROOT/'NativeHost/main.cpp',
          '/Fo:'+str(out/'main.obj'),'/Fe:'+str(executable),out/'app.res',

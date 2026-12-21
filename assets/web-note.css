@@ -1,0 +1,75 @@
+@font-face {
+  font-family: MacroNote;
+  src: url("fonts/MacroNote.woff2") format("woff2");
+}
+
+.web-note {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  max-width: 870px;
+  margin: 16px auto 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: #51655e;
+  font: 14px/1.65 MacroNote;
+}
+
+.web-note-edition {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 24px;
+  margin: 20px 0;
+}
+
+.web-note-edition + .web-note-edition { border-left: 1px solid var(--line); }
+.web-note-edition svg { flex: none; width: 74px; }
+.web-note h2 { font: 700 17px/1.4 MacroNote; margin-bottom: 5px; color: #203a31; }
+.web-note p { line-height: inherit; text-wrap: balance; }
+
+.web-note-support {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  background: #f7faf8;
+  border-top: 1px solid #e7eee9;
+  font-size: 13px;
+}
+
+.web-note-support svg { width: 20px; flex: none; }
+.web-note-support strong { color: #b5315b; font-weight: 700; white-space: nowrap; }
+
+@media (max-width: 880px) {
+  .web-note { font-size: 13px; }
+  .web-note-edition { padding: 0 16px; gap: 12px; }
+  .web-note-edition svg { width: 56px; }
+}
+
+@media (max-width: 730px) {
+  .web-note { margin: 14px 12px 18px; }
+}
+
+@media (max-width: 710px) {
+  .web-note { grid-template-columns: 1fr; }
+  .web-note-edition { margin: 0 16px; padding: 16px 0; }
+  .web-note-edition + .web-note-edition { border-left: 0; border-top: 1px solid var(--line); }
+  .web-note h2 { font-size: 16px; margin-bottom: 3px; }
+}
+
+@media (max-width: 380px) {
+  .web-note { margin-inline: 8px; }
+  .web-note-edition { margin-inline: 10px; gap: 8px; }
+  .web-note-edition svg { width: clamp(36px, 100vw - 292px, 52px); }
+  .web-note-support { padding-inline: 6px; font-size: 12px; gap: 5px; }
+}
+
+@media (max-width: 340px) {
+  .web-note { font-size: 12px; }
+  .web-note-edition { gap: 6px; }
+  .web-note-support svg { width: 16px; }
+}

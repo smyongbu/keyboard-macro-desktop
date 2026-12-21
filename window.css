@@ -1,3 +1,4 @@
+html.desktop-host.starting body { display: none; }
 .top {
   min-height: 50px;
   padding: 0 0 0 20px;
@@ -67,7 +68,7 @@
 }
 
 html[data-web-experience] :is(.top-right, .program-scope-row, #enable-macros-control,
-  #macro-enabled-control, #shortcut-key-row, .settings-tray-hint) { display: none; }
+  #macro-enabled-control, #shortcut-key-row, #loop-notice-setting, .settings-tray-hint) { display: none; }
 
 html.preview-host .app {
   display: flex;
@@ -119,4 +120,110 @@ html.desktop-host.over-resize-edge * {
 @media (max-width: 730px) {
   .top-right { gap: 4px; }
   .window-controls button { width: 38px; flex-basis: 38px; }
+}
+
+#loop-notice {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1000;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #263d35;
+  color: white;
+  font-size: 13px;
+  line-height: 1.5;
+}
+#loop-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#loop-notice-action {
+  flex: none;
+  color: #263d35;
+  background: #fff;
+}
+#loop-notice strong, #loop-notice span { display: block; }
+
+.preview-tools {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  width: min(870px, calc(100% - 24px));
+  margin: 16px auto;
+}
+
+#simulate-trigger {
+  min-height: 44px;
+  padding-inline: 18px;
+  border-radius: 8px;
+  color: var(--green);
+  touch-action: none;
+  user-select: none;
+}
+
+#simulate-trigger:disabled { color: var(--muted); }
+#simulate-trigger.simulated-key-down {
+  background: var(--green);
+  color: white;
+}
+
+#simulated-keypad {
+  width: min(100%, 320px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#simulated-keypad summary {
+  width: fit-content;
+  color: var(--green);
+  cursor: pointer;
+  padding-block: 4px;
+}
+
+#simulated-keypad .hint {
+  margin: 4px 0 8px;
+}
+
+.simulated-keypad-keys {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(34px, auto));
+  gap: 4px;
+  width: min(100%, 218px);
+}
+
+.simulated-keypad-keys button {
+  padding-inline: 4px;
+  user-select: none;
+  touch-action: none;
+}
+
+.simulated-keypad-keys button.simulated-key-down {
+  background: var(--soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.simulated-keypad-keys [data-code="NumpadDivide"] { grid-column: 2; }
+.simulated-keypad-keys [data-code="NumpadAdd"],
+.simulated-keypad-keys [data-code="NumpadEnter"] { grid-row: span 2; }
+.simulated-keypad-keys [data-code="Numpad0"] { grid-column: span 2; }
+
+#sequence-key-hint {
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--green);
+  box-shadow: 0 4px 14px #202b2920;
+  pointer-events: none;
 }

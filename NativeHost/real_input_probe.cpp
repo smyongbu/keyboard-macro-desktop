@@ -171,7 +171,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int) {
         Require(received[0].key==VK_CONTROL&&!received[0].up&&received[1].key==VK_F15&&!received[1].up&&received[1].ctrl&&received[2].key==VK_F15&&received[2].up&&received[3].key==VK_CONTROL&&received[3].up,"组合键按下、修饰状态或释放顺序错误");
         report["combination"]=true;
         Clear("hold-loop");engine.Apply(true,Make("hold",15,20,{VK_F15}));engine.Input(VK_F8,true);Pump(500);engine.Input(VK_F8,false);Pump(100);
-        auto count=received.size();Require(count>=20,"按住循环未执行");Pump(150);Require(count==received.size(),"按住循环松开后仍发键");engine.Disable();report["hold_stop"]=true;
+        const auto releasedCount=received.size();
+        Pump(150);
+        Require(received.size()>releasedCount,"松开触发键后未继续循环");
+        engine.Input(VK_F8,true);engine.Input(VK_F8,false);Pump(100);
+        auto count=received.size();Require(count>=20,"循环未执行");Pump(150);Require(count==received.size(),"再次按下触发键后仍发键");engine.Disable();report["hold_stop"]=true;
         Clear("latch");engine.Apply(true,Make("latch",30,50,{VK_CONTROL,VK_F15}));engine.Input(VK_F8,true);Pump(150);
         Require(received.size()==2,"保持末键未持续保持");auto stop=Qpc();engine.Input(VK_F8,false);Pump(100);
         Require(received.size()==4&&received.back().up,"保持末键停止后未释放");report["latch_stop_ms"]=Milliseconds(received.back().ticks-stop);engine.Disable();

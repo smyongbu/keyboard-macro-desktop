@@ -4,7 +4,7 @@ import json,os,subprocess,time,shutil,sys,hashlib,xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parents[1]
 def main():
     version=ET.parse(ROOT/'Version.props').findtext('./PropertyGroup/Version')
-    source=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/'dist/native'/f'按键助手-{version}-win-x64-C++.exe'
+    source=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/'dist/native'/f'按键助手-{version}.exe'
     root=ROOT/'logs'/('C++验收-'+time.strftime('%Y%m%d-%H%M%S'))
     alone=root/'仅一个文件 中文 空格';alone.mkdir(parents=True)
     exe=alone/source.name;shutil.copy2(source,exe)
@@ -18,8 +18,14 @@ def main():
     receipt=json.loads((data/'启动验收.json').read_text(encoding='utf-8'))
     preflight=json.loads((data/'WebView2检测验收.json').read_text(encoding='utf-8'));assert all(preflight.values())
     guide=json.loads((data/'WebView2引导窗口验收.json').read_text(encoding='utf-8'));assert all(guide.values())
-    assert all(receipt.get(k) for k in ['title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','programPickerReady','shortcutSettings','playbackVerified','nativeFrame','resizeEdges','minimize'])
-    assert json.loads((data/'按键助手配置.json').read_text(encoding='utf-8'))==state
+    assert all(receipt.get(k) for k in ['firstFrame','webResizeCommands','webViewReservesResizeEdges','resizeUpdatesWebView','title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','programPickerReady','shortcutSettings','playbackVerified','nativeFrame','resizeEdges','minimize'])
+    config=data/'按键助手配置'
+    assert not (data/'按键助手配置.json').exists()
+    assert not (config/'配置索引.json').exists()
+    settings=json.loads((config/'软件设置.json').read_text(encoding='utf-8'))
+    assert settings['profileFiles'] and all((config/name).is_file() for name in settings['profileFiles'])
+    backup=data/'按键助手配置'/'旧版备份'/'按键助手配置.json'
+    assert json.loads(backup.read_text(encoding='utf-8'))==state
     assert len(list(alone.iterdir()))==1
     import struct
     pe=exe.read_bytes();offset=struct.unpack_from('<I',pe,0x3c)[0]

@@ -37,7 +37,7 @@ def main():
             subprocess.run(build,cwd=ROOT,check=True)
             import xml.etree.ElementTree as ET
             version=ET.parse(ROOT/'Version.props').findtext('./PropertyGroup/Version')
-            exe=ROOT/'dist/native'/f'按键助手-{version}-win-x64-C++.exe'
+            exe=ROOT/'dist/native'/f'按键助手-{version}.exe'
             launch_desktop(exe, args)
         log('源码编译和入口检查通过');return 0
     except Exception:

@@ -31,7 +31,8 @@ inline LONG DesktopCoordinate(int pixel, int origin, int extent) {
 struct Timeline {
     Handle timer;
     long long deadline = Qpc();
-    explicit Timeline() : timer(CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_ALL_ACCESS)) {
+    HANDLE watchdog;
+    explicit Timeline(HANDLE guard = nullptr) : timer(CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_ALL_ACCESS)), watchdog(guard) {
         if (!timer.value) timer.value = CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS);
         if (!timer.value) throw std::runtime_error("无法创建高精度计时器");
     }
@@ -43,9 +44,9 @@ struct Timeline {
         if (remaining > 0) {
             LARGE_INTEGER due; due.QuadPart = -std::max(1LL, remaining * 10000000LL / Frequency());
             if (!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)) throw std::runtime_error("高精度计时器启动失败");
-            HANDLE handles[] = {cancellation,timer.value};
-            auto result = WaitForMultipleObjects(2,handles,FALSE,INFINITE);
-            if (result == WAIT_OBJECT_0) throw Cancelled{};
+            HANDLE handles[] = {cancellation,timer.value,watchdog};
+            auto result = WaitForMultipleObjects(watchdog ? 3 : 2,handles,FALSE,INFINITE);
+            if (result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0+2) throw Cancelled{};
             if (result != WAIT_OBJECT_0+1) throw std::runtime_error("高精度等待失败");
         }
         while (Qpc() < deadline) {
@@ -65,16 +66,28 @@ public:
     struct Job {
         std::string id; int macroId; std::wstring program;
         InputMethod inputMethod = InputMethod::KeybdEvent;
+        bool unlimited = false;
+        bool stopOnRelease = false;
+        std::wstring heldKeyName, loopKeyNames;
+        std::atomic<bool> holdingLast{false};
         Handle cancellation{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         std::thread thread; std::atomic<bool> done{false};
         ~Job() { if (thread.joinable()) thread.join(); }
     };
 private:
+    // 手动复位计时器到期后，所有执行线程都能观察到同一次超时。
+    Handle watchdog;
+    bool TimedOut() const {
+        return watchdog.value && WaitForSingleObject(watchdog,0) != WAIT_TIMEOUT;
+    }
     Profile profile;
     std::set<unsigned> pressed;
     std::map<std::string,std::shared_ptr<Job>> jobs;
     std::timed_mutex sequence;
     HHOOK hook = nullptr;
+    HHOOK mouseHook = nullptr;
+    HWND owner = nullptr;
+    std::set<unsigned> repeatButtons;
     bool enabled = false, test;
     Emit emit;
     EmitMouse emitMouse;
@@ -97,21 +110,55 @@ private:
             }
             bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
-            if (down || up) handled = current->Input(data.vkCode,down,(data.flags & LLKHF_INJECTED) != 0);
+            if (down || up) handled = current->Input(PhysicalKey(data),down,(data.flags & LLKHF_INJECTED) != 0);
         } catch (const std::exception& error) { current->logger.Write(true,std::string("键盘监听失败：")+error.what()); }
         auto result = handled ? 1 : CallNextHookEx(nullptr,code,message,param);
         if (current && current->metrics) current->metrics->hook.Record(Milliseconds(Qpc()-started));
         return result;
     }
-    bool Modifier(unsigned key) const {
-        if (key == VK_SHIFT) return pressed.count(VK_SHIFT)||pressed.count(VK_LSHIFT)||pressed.count(VK_RSHIFT);
-        if (key == VK_CONTROL) return pressed.count(VK_CONTROL)||pressed.count(VK_LCONTROL)||pressed.count(VK_RCONTROL);
-        if (key == VK_MENU) return pressed.count(VK_MENU)||pressed.count(VK_LMENU)||pressed.count(VK_RMENU);
-        if (key == VK_LWIN) return pressed.count(VK_LWIN)||pressed.count(VK_RWIN);
-        return pressed.count(key) != 0;
+    static LRESULT CALLBACK MouseHook(int code, WPARAM message, LPARAM param) noexcept {
+        if (code == HC_ACTION && current && message != WM_MOUSEMOVE) {
+            try {
+                if (current->MouseInput(message, *reinterpret_cast<const MSLLHOOKSTRUCT*>(param))) return 1;
+            } catch (const std::exception& error) {
+                current->logger.Write(true, std::string("鼠标连发监听失败：") + error.what());
+            }
+        }
+        return CallNextHookEx(nullptr, code, message, param);
     }
-    bool Stopped(const Job& job) const { return WaitForSingleObject(job.cancellation,0) == WAIT_OBJECT_0; }
+    void UpdateMouseHook() {
+        repeatButtons.clear();
+        for (const auto& macro : profile.macros) {
+            if (!macro.enabled || macro.behavior != "repeat") continue;
+            for (const auto& step : macro.steps) {
+                if (step.keys.size() == 1 && step.keys.front() >= MouseStepBase && step.keys.front() < WheelUpStep)
+                    repeatButtons.insert(step.keys.front());
+            }
+        }
+        if (repeatButtons.empty()) {
+            pressed.erase(pressed.lower_bound(MouseStepBase), pressed.end());
+        }
+        if (repeatButtons.empty() && mouseHook) {
+            UnhookWindowsHookEx(mouseHook);
+            mouseHook = nullptr;
+        }
+        if (!test && !repeatButtons.empty() && !mouseHook) {
+            mouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
+            if (!mouseHook) {
+                Disable();
+                throw std::runtime_error("无法安装鼠标连发监听");
+            }
+        }
+    }
+    bool Modifier(unsigned key) const {
+        return std::any_of(pressed.begin(), pressed.end(),
+                           [key](unsigned physical) { return KeyMatches(key, physical); });
+    }
+    bool Stopped(const Job& job) const { return TimedOut() || WaitForSingleObject(job.cancellation,0) == WAIT_OBJECT_0; }
     void Send(const Job& job, unsigned key, bool up) {
+        const bool numpadEnter = key == NumpadEnterKey;
+        if (numpadEnter) key = VK_RETURN;
+        if (key == EitherWinKey) key = VK_LWIN;
         if (key == 0 || key > 254) throw std::runtime_error("虚拟键超出有效范围");
         INPUT packet{};
         if (job.inputMethod == InputMethod::QuickInput) {
@@ -124,7 +171,7 @@ private:
             if ((key >= VK_PRIOR && key <= VK_DOWN) || key == VK_INSERT || key == VK_DELETE ||
                 key == VK_LWIN || key == VK_RWIN || key == VK_DIVIDE) packet.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         }
-        if (key == VK_RCONTROL || key == VK_RMENU || key == VK_APPS || key == VK_NUMLOCK ||
+        if (numpadEnter || key == VK_RCONTROL || key == VK_RMENU || key == VK_APPS || key == VK_NUMLOCK ||
             key == VK_SNAPSHOT) packet.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         const auto scan = packet.ki.wScan;
         const auto flags = packet.ki.dwFlags;
@@ -144,7 +191,7 @@ private:
     }
     struct MouseOffset { long long x, y; };
     void SendEvent(const Job& job, const PlaybackEvent& event, bool release = false,
-                   const std::optional<MouseOffset>& offset = std::nullopt) {
+                   const std::optional<MouseOffset>& offset = std::nullopt, bool atCursor = false) {
         if (event.action == KeyAction::Down || event.action == KeyAction::Up) {
             Send(job, event.key, release || event.action == KeyAction::Up);
             return;
@@ -153,7 +200,7 @@ private:
         packet.type = INPUT_MOUSE;
         auto& mouse = packet.mi;
         // 停止或异常时原地松开，防止拖拽返回按下位置。
-        if (!release) {
+        if (!release && !atCursor) {
             const auto coordinate = [&](int pixel, long long shift, int origin, int extent) {
                 if (!offset || extent <= 0) return DesktopCoordinate(pixel, origin, extent);
                 const auto target = std::clamp(pixel + shift, static_cast<long long>(origin),
@@ -186,18 +233,33 @@ private:
         else if (SendInput(1, &packet, sizeof(packet)) != 1)
             throw std::runtime_error("鼠标动作发送失败，Windows 错误码 " + std::to_string(GetLastError()));
     }
+    void SendStepKey(const Job& job, unsigned key, bool up) {
+        if (key < MouseStepBase) {
+            Send(job, key, up);
+            return;
+        }
+        if (key == WheelUpStep || key == WheelDownStep) {
+            if (up) return;
+            PlaybackEvent wheel{KeyAction::Wheel, 0, 0};
+            wheel.delta = key == WheelUpStep ? WHEEL_DELTA : -WHEEL_DELTA;
+            SendEvent(job, wheel, false, std::nullopt, true);
+            return;
+        }
+        PlaybackEvent button{up ? KeyAction::MouseUp : KeyAction::MouseDown, key - MouseStepBase, 0};
+        SendEvent(job, button, false, std::nullopt, true);
+    }
     template<class Action>
     void WithHeldKeys(const std::vector<unsigned>& keys, Job& job, Action action) {
         size_t count = 0;
         std::exception_ptr failure;
         try {
-            for (auto key : keys) { Send(job,key,false); ++count; }
+            for (auto key : keys) { SendStepKey(job,key,false); ++count; }
             action();
         } catch (...) {
             failure = std::current_exception();
         }
         while (count) {
-            try { Send(job,keys[--count],true); }
+            try { SendStepKey(job,keys[--count],true); }
             catch (...) { failure = std::current_exception(); }
         }
         if (failure) std::rethrow_exception(failure);
@@ -285,6 +347,11 @@ private:
         }
         if (failure) std::rethrow_exception(failure);
     }
+    static bool HoldsLastUntilStopped(const Macro& macro) {
+        return (macro.behavior == "once" || macro.behavior == "hold") &&
+               !macro.recording && macro.playback.empty() && !macro.steps.empty() &&
+               !IsWheelStep(macro.steps.back().keys) && macro.steps.back().hold == 0;
+    }
     void Run(const Macro& macro, Job& job, Timeline& timeline) {
         const bool looping = macro.behavior == "hold";
         int remaining = macro.repeatCount;
@@ -314,23 +381,36 @@ private:
         if (macro.steps.empty()) return;
         if (macro.behavior == "repeat") {
             while (!Stopped(job) && foreground(job.program)) {
-                Serialized(job,timeline,[&] { StepRun(macro.steps.front(),job,timeline,true,true); });
+                Serialized(job,timeline,[&] {
+                    const auto& step = macro.steps.front();
+                    StepRun(step,job,timeline,true,true);
+                    if (!step.hold && !step.gap) timeline.Advance(1,job.cancellation,metrics);
+                });
             }
-        } else if (looping) {
+        } else if (looping && !HoldsLastUntilStopped(macro)) {
+            const bool hasTiming = std::any_of(macro.steps.begin(), macro.steps.end(), [](const Step& step) {
+                return !step.keys.empty() && (step.hold || step.gap);
+            });
             while (canLoop()) {
                 Serialized(job,timeline,[&] {
                     Once(macro.steps,job,timeline,remaining != 1);
+                    if (!hasTiming && remaining != 1) timeline.Advance(1,job.cancellation,metrics);
                     if (remaining > 0) --remaining;
                 });
             }
-        } else if (macro.behavior == "latch") {
+        } else if (macro.behavior == "latch" || HoldsLastUntilStopped(macro)) {
             Serialized(job,timeline,[&] {
                 for (size_t i=0;i+1<macro.steps.size();++i) StepRun(macro.steps[i],job,timeline,true);
                 if (Stopped(job)) throw Cancelled{};
                 if (!foreground(job.program)) return;
                 const auto& keys = macro.steps.back().keys;
                 if (keys.empty()) return;
+                if (IsWheelStep(keys)) {
+                    SendStepKey(job, keys.front(), false);
+                    return;
+                }
                 WithHeldKeys(keys,job,[&] {
+                    job.holdingLast.store(!job.heldKeyName.empty(), std::memory_order_release);
                     while (!Stopped(job) && foreground(job.program)) timeline.Advance(10,job.cancellation,metrics);
                 });
             });
@@ -344,13 +424,25 @@ private:
         }
         auto job = std::make_shared<Job>(); job->id=id; job->macroId=macro.id; job->program=profile.program;
         job->inputMethod=inputMethod;
+        if (HoldsLastUntilStopped(macro)) job->heldKeyName = Wide(macro.lastStepName);
+        job->stopOnRelease = macro.stopOnRelease;
+        job->unlimited = macro.behavior == "hold" && macro.repeatCount == 0 && !HoldsLastUntilStopped(macro);
+        if (job->unlimited) {
+            for (size_t i=0; i<std::min<size_t>(macro.loopKeyNames.size(), 8); ++i) {
+                if (i) job->loopKeyNames += L"、";
+                job->loopKeyNames += Wide(macro.loopKeyNames[i]);
+            }
+            if (macro.loopKeyNames.size() > 8)
+                job->loopKeyNames += L" 等 " + std::to_wstring(macro.loopKeyNames.size()) + L" 项";
+            if (job->loopKeyNames.empty()) job->loopKeyNames = L"鼠标动作";
+        }
         if (!job->cancellation.value) throw std::runtime_error("无法创建宏取消信号");
         jobs.emplace(id,job);
         try {
             job->thread=std::thread([this,job,macro=std::move(macro)] {
                 SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_LOWEST);
                 if (metrics) metrics->workers.fetch_add(1);
-                try { Timeline timeline; Run(macro,*job,timeline); }
+                try { Timeline timeline(watchdog.value); Run(macro,*job,timeline); }
                 catch (const Cancelled&) {}
                 catch (const std::exception& error) { logger.Write(true,std::string("执行宏失败：")+error.what()); }
                 if (metrics) metrics->workers.fetch_sub(1);
@@ -372,6 +464,22 @@ public:
         };
     }
     ~Engine() { Disable(); }
+    void EnableWatchdog() {
+        if (watchdog.value || enabled) throw std::logic_error("请在启用宏前初始化超时保护");
+        watchdog.value = CreateWaitableTimerW(nullptr,TRUE,nullptr);
+        if (!watchdog.value) throw std::runtime_error("无法创建界面超时保护");
+        Heartbeat();
+    }
+    void Heartbeat() {
+        // 恢复响应时先回收旧任务，避免重新计时让旧循环复活。
+        if (TimedOut()) {
+            CancelAll();
+            pressed.clear();
+        }
+        LARGE_INTEGER due;
+        due.QuadPart = -10000LL * 3000;
+        if (!SetWaitableTimer(watchdog,&due,0,nullptr,nullptr,FALSE)) Disable();
+    }
     void OnStatus(std::function<void(bool,const std::string&)> callback) { status=std::move(callback); }
     void Apply(bool active, Profile next, InputMethod method = InputMethod::KeybdEvent) {
         const bool processingChanged = method != inputMethod;
@@ -385,7 +493,14 @@ public:
                 if (updated == next.macros.end() || !updated->enabled) return false;
                 const auto old = std::find_if(profile.macros.begin(), profile.macros.end(), sameId);
                 if (old == profile.macros.end() || old->behavior != updated->behavior ||
-                    old->repeatCount != updated->repeatCount || old->trigger != updated->trigger) return false;
+                    old->repeatCount != updated->repeatCount || old->stopOnRelease != updated->stopOnRelease ||
+                    old->trigger != updated->trigger) return false;
+                if (old->behavior == "repeat") {
+                    return std::equal(old->steps.begin(), old->steps.end(), updated->steps.begin(), updated->steps.end(),
+                        [](const Step& a, const Step& b) {
+                            return a.keys == b.keys && a.hold == b.hold && a.gap == b.gap;
+                        });
+                }
                 if (!old->recording && !updated->recording) return true;
                 // 修改回放通道、动作或触发键后，正在执行的旧录制都应停止。
                 return old->recording && updated->recording && old->relativeMouse == updated->relativeMouse &&
@@ -396,7 +511,8 @@ public:
             }
         }
         profile=std::move(next);
-        SetEnabled(active);
+        if (enabled && active) UpdateMouseHook();
+        else SetEnabled(active);
     }
     void SetEnabled(bool active) {
         if(active==enabled) return;
@@ -407,6 +523,7 @@ public:
             hook=SetWindowsHookExW(WH_KEYBOARD_LL,Hook,GetModuleHandleW(nullptr),0);
             if(!hook) { current=nullptr; throw std::runtime_error("无法安装全局键盘监听"); }
         }
+        UpdateMouseHook();
         enabled=true; if(metrics) metrics->enabled=1;
         logger.Write(false,"全局宏引擎已启用");
         if(status) status(true,"宏已启用。");
@@ -419,6 +536,8 @@ public:
     void Disable() {
         enabled=false; if(metrics) metrics->enabled=0;
         if(hook) { UnhookWindowsHookEx(hook); hook=nullptr; }
+        if(mouseHook) { UnhookWindowsHookEx(mouseHook); mouseHook=nullptr; }
+        repeatButtons.clear();
         if(current==this) current=nullptr;
         CancelAll(); pressed.clear();
     }
@@ -427,28 +546,80 @@ public:
         Reap();
         for(auto& [id,job]:jobs) if(!foreground(job->program)) SetEvent(job->cancellation);
     }
+    std::shared_ptr<Job> NoticeJob() const {
+        std::shared_ptr<Job> looping;
+        for (const auto& [id, job] : jobs) {
+            if (job->done.load(std::memory_order_acquire) || Stopped(*job)) continue;
+            if (job->holdingLast.load(std::memory_order_acquire)) return job;
+            if (!looping && job->unlimited) looping = job;
+        }
+        return looping;
+    }
+    std::wstring HeldLastKeyName() const {
+        for (const auto& [id, job] : jobs) {
+            if (!job->done.load(std::memory_order_acquire) &&
+                job->holdingLast.load(std::memory_order_acquire) && !Stopped(*job))
+                return job->heldKeyName;
+        }
+        return {};
+    }
+    bool HasUnlimitedLoop() const {
+        return std::any_of(jobs.begin(), jobs.end(), [this](const auto& entry) {
+            const auto& job = *entry.second;
+            return job.unlimited && !job.done.load(std::memory_order_acquire) && !Stopped(job);
+        });
+    }
     size_t Jobs() { Reap(); return jobs.size(); }
     bool Enabled() const { return enabled; }
+    void SetOwner(HWND window) { owner = window; }
+    bool MouseInput(WPARAM message, const MSLLHOOKSTRUCT& data) {
+        if (!enabled || (data.flags & LLMHF_INJECTED)) return false;
+        unsigned key = MouseStepBase;
+        switch (message) {
+            case WM_LBUTTONDOWN: case WM_LBUTTONUP: break;
+            case WM_MBUTTONDOWN: case WM_MBUTTONUP: key += 1; break;
+            case WM_RBUTTONDOWN: case WM_RBUTTONUP: key += 2; break;
+            case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+                if (HIWORD(data.mouseData) == XBUTTON1) key += 3;
+                else if (HIWORD(data.mouseData) == XBUTTON2) key += 4;
+                else return false;
+                break;
+            default: return false;
+        }
+        const bool down = message == WM_LBUTTONDOWN || message == WM_MBUTTONDOWN ||
+                          message == WM_RBUTTONDOWN || message == WM_XBUTTONDOWN;
+        // 仅拦截已接管的按键对，拖回助手窗口后松开也要结束连发。
+        if (!down) {
+            if (!pressed.count(key)) return false;
+            Input(key, false);
+            return true;
+        }
+        if (!repeatButtons.count(key) || (owner && GetAncestor(WindowFromPoint(data.pt), GA_ROOTOWNER) == owner))
+            return false;
+        if (Input(key, true)) return true;
+        pressed.erase(key);
+        return false;
+    }
     bool Input(unsigned key,bool down,bool injected=false) {
-        if(!enabled || injected) return false;
+        if(!enabled || injected || TimedOut()) return false;
         bool first=down && pressed.insert(key).second;
         if(!down) pressed.erase(key);
         bool matches=foreground(profile.program), handled=false;
         for(const auto& macro:profile.macros) {
             if(!macro.enabled) continue;
             if(macro.behavior=="repeat") {
-                auto step=std::find_if(macro.steps.begin(),macro.steps.end(),[key](const Step& s) { return s.keys.size()==1 && s.keys[0]==key; });
+                auto step=std::find_if(macro.steps.begin(),macro.steps.end(),[key](const Step& s) { return s.keys.size()==1 && KeyMatches(s.keys[0], key); });
                 if(step==macro.steps.end()) continue;
                 auto id="repeat:"+std::to_string(macro.id)+":"+std::to_string(key);
                 if(!down) Stop(id);
                 if(!matches) continue;
-                if(first) { auto copy=macro; copy.steps={*step}; Start(id,std::move(copy)); }
+                if(first) { auto copy=macro; copy.steps={*step}; copy.steps.front().keys={key}; Start(id,std::move(copy)); }
                 handled=true;
             } else {
-                if(macro.triggerKey!=key) continue;
+                if(!KeyMatches(macro.triggerKey, key)) continue;
                 auto id="trigger:"+std::to_string(macro.id)+":"+std::to_string(key);
-                const bool stopOnRelease = macro.behavior == "latch" || (macro.behavior == "hold" && macro.repeatCount == 0);
-                if(!down && stopOnRelease) { Stop(id); handled=true; continue; }
+                const bool stopOnRelease = macro.behavior == "latch" || macro.stopOnRelease;
+                if(!down && stopOnRelease && jobs.count(id)) { Stop(id); handled=true; continue; }
                 if(!matches || !std::all_of(macro.modifiers.begin(),macro.modifiers.end(),[&](unsigned mod) { return Modifier(mod); })) continue;
                 if(first) Start(id,macro,!stopOnRelease);
                 handled=true;

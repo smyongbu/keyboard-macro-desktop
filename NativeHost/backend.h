@@ -55,23 +55,38 @@ inline Json VisibleWindows() {
     return collection.result;
 }
 class Backend {
-    fs::path stateFile;
+    fs::path root;
     Logger& logger;
+    std::mutex storageMutex;
 public:
-    Backend(fs::path data,Logger& log):stateFile(std::move(data)/ConfigName),logger(log) {}
+    Backend(fs::path data,Logger& log):root(std::move(data)),logger(log) {}
     Json Load() {
-        if(!fs::exists(stateFile)) return nullptr;
-        if(fs::file_size(stateFile)>1024*1024) throw std::runtime_error("配置文件过大");
-        return Json::parse(ReadFile(stateFile));
+        std::lock_guard lock(storageMutex);
+        auto snapshot=ReadProfiles(root);
+        const auto settings=LoadSoftwareSettings(root);
+        auto state=snapshot.state;
+        const bool hasSavedProfiles=!state.is_null()||fs::exists(root/ConfigName);
+        if(state.is_null()) {
+            if(hasSavedProfiles) state=ReadConfigJson(root/ConfigName);
+            else state={{"profiles",Json::array({{{"id",1},{"name","默认配置"},{"program",""},{"macros",Json::array()}}})}};
+        }
+        for(const auto* key:SoftwareStateKeys) state[key]=settings.at(key);
+        if(hasSavedProfiles) {
+            if(!settings.contains("profileFiles")) WriteProfiles(root,state,snapshot,HasOldNumberedProfiles(root));
+            try {
+                ArchiveLegacyConfig(root);
+            } catch(const std::exception& error) {
+                logger.Write(true,std::string("旧配置归档失败：")+error.what());
+            }
+        }
+        return state;
     }
     void Save(const std::string& content) {
+        std::lock_guard lock(storageMutex);
         if(content.empty()||content.size()>1024*1024) throw std::runtime_error("配置大小无效");
         auto state=Json::parse(content);
-        if(!state.is_object()||!state.contains("profiles")||!state["profiles"].is_array()||state["profiles"].empty()) throw std::runtime_error("配置格式无效");
-        for(const auto& profile:state["profiles"]) ParseProfile(profile);
-        auto stored = state.dump(2);
-        if (stored.size() > 1024*1024) stored = state.dump();
-        AtomicWrite(stateFile,stored);
+        auto snapshot=ReadProfiles(root);
+        WriteProfiles(root,state,snapshot);
     }
     Json Request(const std::string& method,const std::string& path,const std::string& body,int& code) {
         try {
