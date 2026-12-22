@@ -398,6 +398,7 @@ function createMacroRecorder() {
       const marks = document.createDocumentFragment();
       for (const action of actions) {
         const first = action[0], at = first.at - origin;
+        const holding = live && action.length === 1 && isPress(first);
         const length = action.at(-1).at - first.at;
         const x = width * at / (duration || 1);
         const name = capLabel(first);
@@ -406,13 +407,15 @@ function createMacroRecorder() {
         // Pack offscreen actions too so their neighbors keep their rows as they scroll.
         const lastPixel = x + Math.max(size, width * length / (duration || 1));
         const lane = ends.findIndex(end => end + 4 <= x);
-        if (lane >= 0) ends[lane] = lastPixel;
-        if (live && action.at(-1).at < origin) continue;
+        if (lane >= 0) ends[lane] = holding ? Infinity : lastPixel;
+        if (live && !holding && action.at(-1).at < origin) continue;
         const mark = span('');
         mark.className = 'time-mark ' + device(first);
         mark.dataset.cap = capId(first);
         mark.style.left = percent(at);
-        mark.style.width = percent(length);
+        // 按住时右端跟随录制时钟，松开后使用真实事件时长。
+        if (holding) mark.style.right = 'calc(100% - var(--live-now))';
+        else mark.style.width = percent(length);
         mark.title = actionLabel(action) + ' · ' + (live ? first.at : at) + ' 毫秒';
         if (lane >= 0) {
           const label = button(name, event => openAction?.(action, event.currentTarget), 'time-label');
@@ -969,6 +972,7 @@ function createMacroRecorder() {
         drawnLast = lastEvent;
         lastDraw = now;
       }
+      axis.style.setProperty('--live-now', 100 * (ms - drawnOrigin) / (windowMs + bufferMs) + '%');
       axis.style.setProperty('--live-offset', -(viewStart - drawnOrigin) * pixelsPerMs + 'px');
       clock = requestAnimationFrame(updateClock);
     }

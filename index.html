@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"><title>按键助手</title><link rel="stylesheet" href="style.css?v=22"><link rel="stylesheet" href="sidebar.css?v=117"><link rel="stylesheet" href="window.css?v=12"><link rel="stylesheet" href="fonts.css?v=2"><link rel="stylesheet" href="recorder.css?v=48"><script src="recorder.js?v=65" defer></script><script src="app.js?v=158" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"><title>按键助手</title><link rel="stylesheet" href="style.css?v=24"><link rel="stylesheet" href="sidebar.css?v=128"><link rel="stylesheet" href="window.css?v=16"><link rel="stylesheet" href="fonts.css?v=2"><link rel="stylesheet" href="recorder.css?v=50"><script src="recorder.js?v=66" defer></script><script src="app.js?v=165" defer></script></head>
 <body>
 <div class="app">
- <header class="top"><div class="brand"><strong>按键助手</strong></div><div class="profile-picker"><div id="profile-current" class="profile-current"><button id="profile" type="button" aria-label="当前配置，点击展开列表" title="展开配置列表"><span id="profile-label"></span></button><button id="profile-toggle" type="button" aria-label="展开配置列表" aria-haspopup="menu" aria-expanded="false"><svg class="profile-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m6 4 4 4-4 4"/></svg></button></div><form id="profile-rename-form" class="profile-inline-rename" hidden><input id="profile-rename-input" type="text" aria-label="配置名称" required><button type="submit">确定</button></form><div id="profile-menu" class="profile-menu" role="menu" hidden></div></div><div class="top-actions"><label class="name-toggle global-name-toggle"><span>显示名称</span><input id="show-macro-names" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span></label><label id="enable-macros-control" class="name-toggle global-name-toggle" title="仅桌面软件可用"><span>启用宏</span><input id="enable-macros" type="checkbox" disabled><span class="toggle-track" aria-hidden="true"></span></label></div><button type="button" id="shortcut-settings" class="text">设置</button><div class="top-right"><div class="window-controls" aria-label="窗口控制"><button id="window-minimize" type="button" aria-label="最小化"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6.5h10"/></svg></button><button id="window-close" class="window-close" type="button" aria-label="关闭"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg></button></div></div></header>
+ <header class="top"><div class="brand"><strong>按键助手</strong></div><div class="profile-picker"><div id="profile-current" class="profile-current"><button id="profile" type="button" aria-label="当前配置，点击展开列表" title="展开配置列表"><span id="profile-label"></span></button><button id="profile-toggle" type="button" aria-label="展开配置列表" aria-haspopup="menu" aria-expanded="false"><svg class="profile-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m6 4 4 4-4 4"/></svg></button></div><form id="profile-rename-form" class="profile-inline-rename" hidden><input id="profile-rename-input" type="text" aria-label="配置名称" required><button type="submit">确定</button></form><div id="profile-menu" class="profile-menu" role="menu" hidden></div></div><div class="top-actions"><label id="enable-macros-control" class="name-toggle global-name-toggle" title="仅桌面软件可用"><span>启用宏</span><input id="enable-macros" type="checkbox" disabled><span class="toggle-track" aria-hidden="true"></span></label></div>
+  <label class="name-toggle global-name-toggle theme-toggle"><span>暗黑皮肤</span><input type="checkbox" role="switch" id="dark-mode" disabled><span class="toggle-track" aria-hidden="true"></span></label>
+  <div class="top-right"><button type="button" id="shortcut-settings" class="text">设置</button><div class="window-controls" aria-label="窗口控制"><button id="window-minimize" type="button" aria-label="最小化"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6.5h10"/></svg></button><button id="window-close" class="window-close" type="button" aria-label="关闭"><svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg></button></div></div></header>
  <div class="workspace">
   <aside><div class="program-scope-row"><label class="aside-label" for="profile-program">设置</label><button id="profile-program" class="profile-program">未指定 · 全局生效</button></div><div class="section-head macro-heading"><button id="add-macro" class="macro-add-heading" type="button" title="左键选择宏类型，右键直接录制" aria-haspopup="menu" aria-controls="add-macro-menu" aria-expanded="false">添加宏 ＋</button><span id="macro-count" class="count"></span></div><nav id="macro-list" aria-label="宏列表"></nav><button id="restore-mouse-sample" class="add" type="button" hidden>恢复鼠标轨迹示例</button></aside>
   <main id="editor">
@@ -91,7 +93,6 @@
       <p class="hint">仅用于当前宏新添加的按键。</p>
       <label>按住<input type="number" id="hold" min="1" max="60000" required>毫秒</label>
       <label>间隔<input type="number" id="gap" min="0" max="60000" required>毫秒</label>
-      <p id="last-hold-help" class="hint">在「连招次数」模式下，将最后一个键帽下方的按住时间改为 0，即可持续按住末键。<br>选「开关」时，再按一次触发键松开。<br>选「按住」时，松开触发键即可。</p>
       <div class="dialog-actions"><button type="button" id="timing-cancel">取消</button><button type="submit" class="primary">应用</button></div>
      </form>
     </dialog>
@@ -104,13 +105,18 @@
         <span id="execution-hint" role="tooltip" hidden>填 0 可无限循环</span>
        </label>
        <span class="combo-mode-field">
-        <select id="combo-trigger-mode" aria-label="连招触发方式">
+        <select id="combo-trigger-mode" aria-label="连招触发方式" aria-describedby="combo-mode-hint">
          <option value="toggle">开关</option>
          <option value="hold">按住</option>
         </select>
        </span>
+       <span id="combo-help" hidden>
+        <button type="button" id="combo-help-button" aria-label="查看连招触发方式说明" aria-describedby="combo-mode-hint">?</button>
+        <span id="combo-mode-hint" role="tooltip">开关：按一下触发键开始，再按一下提前停止。<br>按住：按住触发键执行，松开即停。<br>达到设定次数后自动停止，填 0 不限次数。</span>
+       </span>
       </div><button type="button" data-behavior="repeat">单键连发</button><button type="button" data-behavior="latch">按住保持末键</button></div><label id="macro-enabled-control" class="name-toggle macro-enabled-toggle" title="关闭后只停用实际触发，仍可在下方测试"><span>启用此宏</span><input id="macro-enabled" type="checkbox" checked><span class="toggle-track" aria-hidden="true"></span></label></div>
-</div></div></div>
+</div>
+    </div></div>
    </section>
    <footer><div class="test-field"><label for="test-output">测试</label><span class="capture-field"><input id="test-output" type="text" placeholder="按键或按触发键测试" readonly aria-label="测试输入框"><span id="test-keys" class="keycaps" aria-hidden="true"></span></span></div><div class="footer-actions"><button id="clear-test" type="button">清空</button><button id="run-test" type="button">运行测试</button><button id="delete-macro" class="danger" type="button">删除宏</button></div></footer>
    <div id="form-error" class="error" role="alert"></div>
@@ -176,8 +182,15 @@
       <label for="default-hold">按住 <input type="number" id="default-hold" min="1" max="60000" required></label>
       <label for="default-gap">间隔 <input type="number" id="default-gap" min="0" max="60000" required></label>
     </div>
+    <div class="settings-row">
+      <label class="settings-copy" for="show-macro-names">显示键盘宏名称</label>
+      <label class="name-toggle">
+        <input type="checkbox" id="show-macro-names" role="switch">
+        <span class="toggle-track" aria-hidden="true"></span>
+      </label>
+    </div>
     <div class="settings-row" id="loop-notice-setting">
-      <label class="settings-copy" for="show-loop-notice">显示循环和末键保持提示</label>
+      <label class="settings-copy" for="show-loop-notice">显示循环运行提示</label>
       <label class="name-toggle">
         <input type="checkbox" id="show-loop-notice" role="switch">
         <span class="toggle-track" aria-hidden="true"></span>

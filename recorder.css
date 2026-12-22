@@ -2,7 +2,7 @@
 #add-macro { white-space: nowrap; }
 #run-test:disabled, #record-start:disabled {
   border-color: var(--line);
-  background: #f1f4f2;
+  background: var(--inset, #f1f4f2);
   color: var(--muted);
 }
 #motion-dialog {
@@ -38,7 +38,7 @@
 #recorder { margin-bottom: 28px; }
 #recorder .rec-heading { flex-wrap: wrap; }
 #recorder .rec-heading h2 {
-  color: #47564e;
+  color: var(--label, #47564e);
   font-size: 13px;
   min-width: 52px;
 }
@@ -68,7 +68,7 @@
   gap: 10px;
 }
 .device-row { margin: 16px 0 12px; flex-wrap: wrap; }
-.device-row > span { margin-right: 6px; font-size: 13px; color: #47564e; }
+.device-row > span { margin-right: 6px; font-size: 13px; color: var(--label, #47564e); }
 .device-row label {
   padding: 7px 12px;
   border-radius: 6px;
@@ -80,8 +80,8 @@
 }
 .device-row label:has(:checked) {
   background: var(--soft);
-  border-color: #a5c9b8;
-  color: #155c45;
+  border-color: var(--selection-line, #a5c9b8);
+  color: var(--selection-text, #155c45);
 }
 .device-row label:has(:disabled) { color: var(--muted); cursor: default; }
 .device-row label span { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -99,20 +99,20 @@
   border-radius: 6px;
   white-space: nowrap;
 }
-.mouse-playback-control:has(#play-mouse:checked) { background: var(--soft); border-color: #a5c9b8; color: #155c45; }
+.mouse-playback-control:has(#play-mouse:checked) { background: var(--soft); border-color: var(--selection-line, #a5c9b8); color: var(--selection-text, #155c45); }
 .mouse-playback-control > label { border: 0; }
 #mouse-position-mode {
   min-height: 0;
   padding: 3px 7px;
   border: 0;
-  border-left: 1px solid #a5c9b8;
+  border-left: 1px solid var(--selection-line, #a5c9b8);
   border-radius: 0 5px 5px 0;
   background: transparent;
   font-size: 13px;
 }
 #record-setup label { min-height: 36px; padding-inline: 16px; }
 .live-stats { font-size: 13px; color: var(--muted); }
-#record-clock { font-size: 17px; font-variant-numeric: tabular-nums; color: #972f28; }
+#record-clock { font-size: 17px; font-variant-numeric: tabular-nums; color: var(--danger, #972f28); }
 #capture-pad {
   --capture-pad-padding: 18px;
   display: grid;
@@ -121,9 +121,9 @@
   gap: 8px;
   min-height: 144px;
   padding: var(--capture-pad-padding);
-  border: 1px dashed #a3beaf;
+  border: 1px dashed var(--input-line, #a3beaf);
   border-radius: 8px;
-  background: #f6faf7;
+  background: var(--inset, #f6faf7);
   color: var(--muted);
   text-align: center;
   line-height: 1.75;
@@ -177,10 +177,10 @@
   gap: 10px;
 }
 #motion-keys {
-  background: #f6f8f7;
+  background: var(--inset, #f6f8f7);
   padding: 15px 12px 18px;
   border-radius: 7px 7px 0 0;
-  border-bottom: 1px solid #e5ebe7;
+  border-bottom: 1px solid var(--input-line, #e5ebe7);
   gap: 16px;
 }
 #motion-keys:not(:has(.motion-cap)),
@@ -189,7 +189,7 @@
 #mouse-caps .motion-cap { padding-inline: 8px; }
 #keyboard-caps:not(:empty) + #mouse-caps:not(:empty) {
   padding-left: 16px;
-  border-left: 1px solid #d6e0da;
+  border-left: 1px solid var(--input-line, #d6e0da);
 }
 .motion-cap {
   display: inline-flex;
@@ -201,14 +201,14 @@
   padding: 0 14px;
   font-size: 14px;
   font-weight: 500;
-  border: 1px solid #c4cfc8;
+  border: 1px solid var(--input-line, #c4cfc8);
   border-radius: 7px;
-  background: white;
+  background: var(--control, white);
   box-shadow: 0 3px #dce4df, 0 4px #c1cec6;
   transition: transform .07s, box-shadow .07s, background-color .07s;
 }
 .motion-cap:hover:not(.pressed) { border-color: var(--green); }
-.motion-cap.pressed:hover:not(:disabled), .motion-cap.pressed:active:not(:disabled) { background: var(--green); }
+.motion-cap.pressed:hover:not(:disabled), .motion-cap.pressed:active:not(:disabled) { background: var(--solid, var(--green)); }
 .motion-cap[aria-pressed="true"]:not(.pressed) {
   color: var(--green);
   border-color: var(--green);
@@ -217,7 +217,7 @@
 .motion-cap.space-cap { min-width: 108px; }
 .motion-cap.pressed {
   transform: translateY(3px);
-  background: var(--green);
+  background: var(--solid, var(--green));
   border-color: #115e45;
   box-shadow: 0 1px #115e45;
   color: white;
@@ -244,8 +244,8 @@
   position: relative;
   height: 25px;
   background:
-    linear-gradient(to right, var(--green) var(--progress), #d6e1da var(--progress)) bottom / 100% 2px no-repeat,
-    repeating-linear-gradient(to right, #cad6ce 0 1px, transparent 1px var(--tick)) bottom / 100% 6px no-repeat;
+    linear-gradient(to right, var(--green) var(--progress), var(--input-line, #d6e1da) var(--progress)) bottom / 100% 2px no-repeat,
+    repeating-linear-gradient(to right, var(--input-line, #cad6ce) 0 1px, transparent 1px var(--tick)) bottom / 100% 6px no-repeat;
 }
 #time-ruler span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 #time-ruler span::after {
@@ -307,8 +307,8 @@
   padding-inline: var(--movement-gutter);
   margin-top: 7px;
   position: relative;
-  border-top: 1px solid #d6e1da;
-  background: #edf4f7;
+  border-top: 1px solid var(--input-line, #d6e1da);
+  background: var(--inset, #edf4f7);
 }
 #time-movement-marks { height: 18px; }
 .time-mark {
@@ -389,7 +389,7 @@
   padding: 0 8px;
   min-height: 29px;
   color: var(--green);
-  border-color: #c7dace;
+  border-color: var(--input-line, #c7dace);
   font-weight: 500;
 }
 #time-play::before {
@@ -403,7 +403,7 @@
   clip-path: none;
   background: linear-gradient(to right, currentColor 33%, transparent 33% 67%, currentColor 67%);
 }
-#time-current { color: #253b31; }
+#time-current { color: var(--label, #253b31); }
 .time-trim-group { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .time-controls .time-trim { min-height: 29px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
 .time-settings { display: flex; align-items: center; gap: 5px; margin-left: auto; }
@@ -471,3 +471,9 @@
   .device-row label { padding-inline: 6px; }
   #record-help { margin-left: 0; }
 }
+
+.dark .motion-cap:not(.pressed) { box-shadow: 0 3px #111718, 0 4px var(--line); }
+.dark .time-mark { color: #b8f2d9; background: #4db892; --tag: #21513f; }
+.dark .time-mark.mouse { color: #caeafc; background: #7bb5d7; --tag: #2b4b60; }
+.dark .time-mark.selected { background: var(--green); }
+.dark #time-movement-marks .time-movement-bar:is(:hover, :focus-visible, .selected, [aria-expanded="true"]) { color: #b3e5ff; }

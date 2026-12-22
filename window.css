@@ -31,12 +31,12 @@ html.desktop-host.starting body { display: none; }
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: #202b29;
+  color: inherit;
   transition: background-color .12s, color .12s;
 }
 
 .window-controls button:hover {
-  background: #e8eeea;
+  background: var(--hover, #e8eeea);
 }
 
 .window-controls .window-close:hover {
@@ -45,7 +45,7 @@ html.desktop-host.starting body { display: none; }
 }
 
 .window-controls button:active {
-  background: #dbe3dd;
+  background: var(--pressed, #dbe3dd);
 }
 
 .window-controls .window-close:active {
@@ -67,7 +67,7 @@ html.desktop-host.starting body { display: none; }
   pointer-events: none;
 }
 
-html[data-web-experience] :is(.top-right, .program-scope-row, #enable-macros-control,
+html[data-web-experience] :is(.window-controls, .program-scope-row, #enable-macros-control,
   #macro-enabled-control, #shortcut-key-row, #loop-notice-setting, .settings-tray-hint) { display: none; }
 
 html.preview-host .app {
@@ -87,7 +87,7 @@ html.desktop-host,
 html.desktop-host body {
   width: 100%;
   height: 100%;
-  background: #fff;
+  background: var(--surface);
 }
 
 html.desktop-host body {
@@ -112,6 +112,14 @@ html.desktop-host .workspace {
 }
 
 html.desktop-host .top { flex: none; }
+
+html.desktop-host { --resize-edge: 6px; }
+
+/* 让滚动条处于窗口缩放区内侧，保留编辑区可用宽度。 */
+html.desktop-host #editor:has(#recorder:not([hidden])) {
+  margin-right: var(--resize-edge);
+  padding-right: calc(25px - var(--resize-edge));
+}
 
 html.desktop-host.over-resize-edge * {
   cursor: var(--window-resize-cursor) !important;
@@ -142,8 +150,8 @@ html.desktop-host.over-resize-edge * {
 }
 #loop-notice-action {
   flex: none;
-  color: #263d35;
-  background: #fff;
+  color: var(--selection-text, #263d35);
+  background: var(--surface);
 }
 #loop-notice strong, #loop-notice span { display: block; }
 
@@ -167,7 +175,7 @@ html.desktop-host.over-resize-edge * {
 
 #simulate-trigger:disabled { color: var(--muted); }
 #simulate-trigger.simulated-key-down {
-  background: var(--green);
+  background: var(--solid, var(--green));
   color: white;
 }
 
@@ -226,4 +234,21 @@ html.desktop-host.over-resize-edge * {
   color: var(--green);
   box-shadow: 0 4px 14px #202b2920;
   pointer-events: none;
+}
+
+.theme-toggle { min-height: 32px; }
+.theme-toggle:hover { color: var(--green); }
+.top #shortcut-settings { align-self: center; flex-shrink: 0; }
+@media (max-width: 570px) {
+  .top {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 6px 12px;
+  }
+  .top-right { grid-area: 1 / 3; }
+  .top-actions { grid-area: 2 / 1; }
+  .theme-toggle { grid-area: 2 / 3; }
+  .window-controls button { min-height: 34px; width: 32px; flex-basis: 32px; }
 }

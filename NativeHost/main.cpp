@@ -117,7 +117,7 @@ bool simulateFailure=false;
 bool dialogCheck=false;
 int exitCode=0;
 
-constexpr int initialWindowWidth = 1430;
+constexpr int initialWindowWidth = 1500;
 constexpr int initialWindowHeight = 860;
 constexpr int resizeBorder = 8;
 constexpr std::pair<const wchar_t*, LRESULT> resizeCommands[] = {
@@ -498,13 +498,6 @@ void CheckRecording() {
     else if(auto update=recorder->PreviewUpdate(); !update.is_null()) ReplyRecording(update);
 }
 
-RECT WebViewContentBounds(RECT client) {
-    // 把右侧滚动条留在网页内，右边缘和右下角由原生窗口接收鼠标。
-    client.right = std::max(client.left, client.right - resizeBorder);
-    client.bottom = std::max(client.top, client.bottom - resizeBorder);
-    return client;
-}
-
 bool HasResizeEdges(HWND hwnd) {
     RECT rect{};
     GetWindowRect(hwnd, &rect);
@@ -541,7 +534,7 @@ void CheckLoadedPage() {
                         if (x === Math.floor(innerWidth / 2) && y === Math.floor(innerHeight / 2)) continue;
                         const down = new MouseEvent('mousedown', {bubbles:true, cancelable:true, clientX:x, clientY:y});
                         document.body.dispatchEvent(down);
-                        if (down.defaultPrevented !== (x===1 || y===1)) throw Error('网页缩放边缘范围错误');
+                        if (!down.defaultPrevented) throw Error('网页缩放边缘范围错误');
                     }
                 }
                 const state=await readState();
@@ -663,10 +656,9 @@ void Message(const std::wstring& text) {
             message["resizeEdges"] = HasResizeEdges(window);
             RECT webBounds{};
             controller->get_Bounds(&webBounds);
-            const RECT content = WebViewContentBounds(inner);
-            message["webViewReservesResizeEdges"] = EqualRect(&webBounds, &content) != FALSE;
-            // 网页只处理上边和左边，右侧和底部的原生边缘由 HasResizeEdges 独立验收。
-            const std::vector<LRESULT> expected{HTTOPLEFT, HTTOP, HTTOP, HTLEFT, HTLEFT};
+            message["webViewFillsClient"] = EqualRect(&webBounds, &inner) != FALSE;
+            std::vector<LRESULT> expected;
+            for (const auto& command : resizeCommands) expected.push_back(command.second);
             message["webResizeCommands"] = checkedResizeCommands == expected;
             message["firstFrame"] = firstFrameShown && IsWindowVisible(window) && message.value("profileReady",false);
             // 程序化缩放用于验收 WebView 布局，避免 CI 小屏幕的最大跟踪尺寸限制测试窗口。
@@ -681,7 +673,7 @@ void Message(const std::wstring& text) {
                 checkResizeFlags);
             ShowWindow(window,SW_MINIMIZE);message["minimize"]=IsIconic(window)!=FALSE;ShowWindow(window,SW_RESTORE);
             bool passed=true;for(const char* key:{"firstFrame","title","fonts","controls","macroDisabled","demoDisabled","apiSave","apiWindows","programPickerReady","shortcutSettings","playbackVerified","recorderReady"}) passed=passed&&message.value(key,false);
-            passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("webViewReservesResizeEdges",false)&&
+            passed=passed&&message.value("nativeFrame",false)&&message.value("resizeEdges",false)&&message.value("webViewFillsClient",false)&&
                 message.value("webResizeCommands",false)&&message.value("resizeUpdatesWebView",false)&&message.value("minimize",false);
             AtomicWrite(dataRoot/L"启动验收.json",message.dump(2));exitCode=passed?0:1;PostMessageW(window,WM_CLOSE,0,0);return;
         }
@@ -712,7 +704,7 @@ void Message(const std::wstring& text) {
 void UpdateWebViewBounds(HWND hwnd) {
     RECT client{};
     GetClientRect(hwnd, &client);
-    controller->put_Bounds(WebViewContentBounds(client));
+    controller->put_Bounds(client);
 }
 void Ready() {
     EventRegistrationToken token{};
@@ -885,7 +877,7 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) {
         }
         return 0;
     }
-    if(message==WM_NCCALCSIZE&&wParam) return 0;
+    if(message==WM_NCCALCSIZE) return 0;
     if(message==WM_NCPAINT) return 0;
     if(message==WM_NCHITTEST) { RECT rect;GetWindowRect(hwnd,&rect);int x=GET_X_LPARAM(lParam)-rect.left,y=GET_Y_LPARAM(lParam)-rect.top;bool l=x<resizeBorder,r=x>=rect.right-rect.left-resizeBorder,t=y<resizeBorder,b=y>=rect.bottom-rect.top-resizeBorder;return t&&l?HTTOPLEFT:t&&r?HTTOPRIGHT:b&&l?HTBOTTOMLEFT:b&&r?HTBOTTOMRIGHT:l?HTLEFT:r?HTRIGHT:t?HTTOP:b?HTBOTTOM:HTCLIENT; }
     if(message==WM_GETMINMAXINFO) { auto info=reinterpret_cast<MINMAXINFO*>(lParam);info->ptMinTrackSize={initialWindowWidth,initialWindowHeight};return 0; }
@@ -961,9 +953,6 @@ void CheckMainWindowSize(HINSTANCE instance) {
     const bool edges = HasResizeEdges(hwnd);
     RECT client{};
     GetClientRect(hwnd, &client);
-    const RECT content = WebViewContentBounds(client);
-    const bool nativeResizeArea = client.right - content.right == resizeBorder &&
-        client.bottom - content.bottom == resizeBorder && content.left == 0 && content.top == 0;
     const bool enlarged = SetWindowPos(hwnd, nullptr, 0, 0, width + 80, height + 60,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) && GetWindowRect(hwnd, &larger) &&
         larger.right - larger.left == width + 80 && larger.bottom - larger.top == height + 60;
@@ -971,7 +960,7 @@ void CheckMainWindowSize(HINSTANCE instance) {
     Require(limits.ptMinTrackSize.x == width && limits.ptMinTrackSize.y == height,
         "窗口最小尺寸与默认尺寸不一致");
     Require(edges, "八个窗口边缘的缩放命中异常");
-    Require(nativeResizeArea, "WebView 未留出原生缩放区域");
+    Require(client.right == width && client.bottom == height, "客户区未覆盖整个窗口");
     Require(enlarged, "程序化扩大窗口后尺寸不符");
 }
 

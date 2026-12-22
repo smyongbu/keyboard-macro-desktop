@@ -7,7 +7,7 @@ const nativePage = document.documentElement.hasAttribute('data-native');
 const desktop = nativePage || (!webExperience && params.get('desktop') === '1');
 document.documentElement.classList.toggle('desktop-host',desktop);
 document.documentElement.classList.toggle('preview-host', demo && !desktop && !webExperience);
-let nextId=10, selectedProfile=1, selectedMacro=1, recording=null, dialogAction=null, dialogRequiresValue=true, toastTimer, saveTimer, showMacroNames=true, profileMenuAction=null, activeTest=null, ready=false, macroEnabled=true;
+let nextId=10, selectedProfile=1, selectedMacro=1, recording=null, dialogAction=null, dialogRequiresValue=true, toastTimer, saveTimer, showMacroNames=false, profileMenuAction=null, activeTest=null, ready=false, macroEnabled=true;
 let defaultHold = 50, defaultGap = 30, showLoopNotice = true;
 let recordStartKey = '';
 const makeSteps=(text,hold=defaultHold,gap=defaultGap)=>Array.from(text).map(key=>({key,hold,gap}));
@@ -28,7 +28,7 @@ function statePayload() {
   const draftSelected = isNewEmptyMacro(macro());
   return {profiles:profiles.map(savedProfile), selectedProfile,
     selectedMacro:draftSelected ? newMacroDraft.previousId : selectedMacro,
-    showMacroNames, macroEnabled, defaultHold, defaultGap, showLoopNotice, recordStartKey};
+    darkMode:darkMode.checked, showMacroNames, macroEnabled, defaultHold, defaultGap, showLoopNotice, recordStartKey};
 }
 function discardEmptyMacro() {
   const pending = newMacroDraft;
@@ -139,6 +139,14 @@ async function readPreviewFile(folder, filename) {
   const handle = await folder.getFileHandle(filename);
   return (await handle.getFile()).text();
 }
+async function readExistingPreview(folder, filename) {
+  try {
+    return await readPreviewFile(folder, filename);
+  } catch (error) {
+    if (error.name === 'NotFoundError') return null;
+    throw error;
+  }
+}
 async function flushPreview() {
   const pending = localStorage.getItem(pendingKey);
   if (!pending) return;
@@ -151,7 +159,7 @@ async function flushPreview() {
     for (const item of items) {
       const content = JSON.stringify(item);
       const old = previous[item.id];
-      if (old && await readPreviewFile(folder, old) === content) {
+      if (old && await readExistingPreview(folder, old) === content) {
         profileFiles[item.id] = old;
         continue;
       }
@@ -164,7 +172,8 @@ async function flushPreview() {
       profileFiles[item.id] = filename;
     }
     const order = items.map(item => item.id);
-    localStorage.setItem(previewStateKey, JSON.stringify({...settings, order, profileFiles}));
+    // 索引和恢复副本一起更新，浏览器清理私有目录后仍能恢复宏。
+    localStorage.setItem(previewStateKey, JSON.stringify({...settings, order, profileFiles, backup:items}));
   } catch (error) {
     await Promise.allSettled(created.map(name => folder.removeEntry(name)));
     throw error;
@@ -183,14 +192,35 @@ async function loadPreview() {
     await flushPreview();
     return saved;
   }
-  const {order, profileFiles, ...settings} = saved;
+  const {order, profileFiles, backup, ...settings} = saved;
   const folder = await previewFolder();
-  const items = await Promise.all(order.map(async id => {
-    const item = JSON.parse(await readPreviewFile(folder, profileFiles[id]));
+  const items = [];
+  let missing = 0;
+  let repair = false;
+  for (const id of order) {
+    const content = await readExistingPreview(folder, profileFiles[id]);
+    const item = content === null ? backup?.find(entry => entry.id === id) : JSON.parse(content);
+    if (content === null) {
+      repair = true;
+      if (!item) {
+        missing++;
+        continue;
+      }
+    }
     if (item.id !== id || !Array.isArray(item.macros)) throw Error('配置文件不匹配');
-    return item;
-  }));
-  return {...settings, profiles:items};
+    items.push(item);
+  }
+  if (missing) {
+    // 保留原索引，避免新配置覆盖仍可找回的文件引用。
+    localStorage.setItem(previewStateKey + '.missing.' + Date.now(), JSON.stringify(saved));
+    toast(items.length ? '部分配置文件缺失，已加载其余配置。' : '原配置文件缺失，已加载示例配置。');
+  }
+  const state = {...settings, profiles:items.length ? items : profiles};
+  if (repair || !backup) {
+    localStorage.setItem(pendingKey, JSON.stringify(state));
+    await flushPreview();
+  }
+  return state;
 }
 async function persistState(state = statePayload()) {
   if (storageBlocked) throw Error('配置读取失败，已暂停写入。');
@@ -240,7 +270,21 @@ async function readState() {
   if (!response.ok) throw Error('配置读取失败');
   return (await response.json()).state;
 }
-async function loadState(){try{const saved=await readState();if(!saved||!Array.isArray(saved.profiles)||!saved.profiles.length)return;profiles=saved.profiles;profiles.forEach(item=>item.macros?.forEach(entry=>{if(typeof entry.enabled!=='boolean')entry.enabled=true;normalizeStepHolds(entry);}));selectedProfile=profiles.some(item=>item.id===saved.selectedProfile)?saved.selectedProfile:profiles[0].id;const current=profile();selectedMacro=current.macros.some(item=>item.id===saved.selectedMacro)?saved.selectedMacro:current.macros[0]?.id;if(Number.isInteger(saved.defaultHold)&&saved.defaultHold>=1&&saved.defaultHold<=60000)defaultHold=saved.defaultHold;if(Number.isInteger(saved.defaultGap)&&saved.defaultGap>=0&&saved.defaultGap<=60000)defaultGap=saved.defaultGap;for(const item of profiles){item.inputMethod='keybd_event';}recordStartKey=/^F(?:[1-9]|1[0-2])$/.test(saved.recordStartKey) ? saved.recordStartKey : '';showLoopNotice=saved.showLoopNotice!==false;showMacroNames=saved.showMacroNames!==false;macroEnabled=saved.macroEnabled!==false;const ids=profiles.flatMap(item=>[item.id,...item.macros.map(entry=>entry.id)]).filter(Number.isFinite);nextId=Math.max(10,...ids)+1;}catch{storageBlocked=true;toast('配置读取失败，已暂停保存。请检查配置文件后重新打开。');}}
+const darkMode = $('dark-mode');
+function applyTheme(enabled) {
+  darkMode.checked = enabled;
+  document.documentElement.classList.toggle('dark', enabled);
+}
+darkMode.onchange = () => {
+  applyTheme(darkMode.checked);
+  queueSave(false);
+};
+
+async function loadState(){
+  try {
+    const saved = await readState();
+    applyTheme(saved?.darkMode === true);
+    if(!saved||!Array.isArray(saved.profiles)||!saved.profiles.length)return;profiles=saved.profiles;profiles.forEach(item=>item.macros?.forEach(entry=>{if(typeof entry.enabled!=='boolean')entry.enabled=true;normalizeStepHolds(entry);}));selectedProfile=profiles.some(item=>item.id===saved.selectedProfile)?saved.selectedProfile:profiles[0].id;const current=profile();selectedMacro=current.macros.some(item=>item.id===saved.selectedMacro)?saved.selectedMacro:current.macros[0]?.id;if(Number.isInteger(saved.defaultHold)&&saved.defaultHold>=1&&saved.defaultHold<=60000)defaultHold=saved.defaultHold;if(Number.isInteger(saved.defaultGap)&&saved.defaultGap>=0&&saved.defaultGap<=60000)defaultGap=saved.defaultGap;for(const item of profiles){item.inputMethod='keybd_event';}recordStartKey=/^F(?:[1-9]|1[0-2])$/.test(saved.recordStartKey) ? saved.recordStartKey : '';showLoopNotice=saved.showLoopNotice!==false;showMacroNames=saved.showMacroNames===true;macroEnabled=saved.macroEnabled!==false;const ids=profiles.flatMap(item=>[item.id,...item.macros.map(entry=>entry.id)]).filter(Number.isFinite);nextId=Math.max(10,...ids)+1;}catch{storageBlocked=true;toast('配置读取失败，已暂停保存。请检查配置文件后重新打开。');}}
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2800);}
 function button(text,fn,cls=''){const b=document.createElement('button');b.type='button';b.textContent=text;b.className=cls;b.onclick=fn;return b;}
 function profileMenuEditor(){
@@ -261,7 +305,15 @@ function renderList(){
  name.className='macro-name-input';
  name.textContent=m.name;
  label.append(name);
- }else if(showMacroNames){const name=document.createElement('input');name.className='macro-name-input';name.value=m.name;name.setAttribute('aria-label','宏名称');name.onclick=e=>e.stopPropagation();name.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();name.blur();}};name.oninput=()=>{m.name=name.value;queueSave();};name.onblur=()=>{const value=name.value.trim();if(value){m.name=value;name.value=value;}else{name.value=m.name||'未命名宏';m.name=name.value;}queueSave();};label.append(name);}const source=macroKeySummary(m),choose=button(source,select,'macro-select');choose.title=source;choose.onclick=e=>{e.stopPropagation();select();};label.append(choose);const trigger=document.createElement('span');trigger.className='macro-trigger';trigger.textContent=m.behavior==='repeat'?'连发':m.trigger ? sequenceKeyLabel(m.trigger) : '未设置';trigger.title=m.behavior==='repeat'?'单键连发':m.trigger ? sequenceKeyLabel(m.trigger) : '未设置触发键';trigger.setAttribute('aria-label','触发键 '+trigger.textContent);choose.setAttribute('aria-label','选择宏，已设置按键 '+source+'，触发键 '+trigger.textContent);item.append(label,trigger);return item;}));
+ }else if(showMacroNames){const name=document.createElement('input');name.className='macro-name-input';name.value=m.name;name.setAttribute('aria-label','宏名称');name.onclick=e=>e.stopPropagation();name.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();name.blur();}};name.oninput=()=>{m.name=name.value;queueSave();};name.onblur=()=>{const value=name.value.trim();if(value){m.name=value;name.value=value;}else{name.value=m.name||'未命名宏';m.name=name.value;}queueSave();};label.append(name);}const source=macroKeySummary(m),choose=button(source,select,'macro-select');choose.onclick=e=>{e.stopPropagation();select();};label.append(choose);const trigger=document.createElement('span');trigger.className='macro-trigger';trigger.textContent=m.behavior==='repeat'?'连发':m.trigger ? sequenceKeyLabel(m.trigger) : '未设置';trigger.title=m.behavior==='repeat'?'单键连发':m.trigger ? sequenceKeyLabel(m.trigger) : '未设置触发键';trigger.setAttribute('aria-label','触发键 '+trigger.textContent);
+   const enabled = m.enabled !== false;
+   item.dataset.enabled = String(enabled);
+   item.title = enabled ? '此宏已启用' : '此宏已停用';
+   choose.title = source + ' · ' + item.title;
+   choose.setAttribute('aria-label', '选择宏，已设置按键 '+source+'，触发键 '+trigger.textContent+'，'+item.title);
+   item.append(label, trigger);
+   return item;
+ }));
 }
 // 旧的单次宏可能保留着上次循环的次数，仍按一次显示和执行。
 function executionCount(m) {
@@ -281,9 +333,7 @@ const comboTriggerMode = $('combo-trigger-mode');
 function updateComboMode(m) {
   comboTriggerMode.hidden = behaviorOption(m) !== 'once';
   comboTriggerMode.value = m.stopOnRelease ? 'hold' : 'toggle';
-  comboTriggerMode.title = m.stopOnRelease
-    ? '按住执行，松开或达到次数后停止'
-    : '按一下开始，再按一下或达到次数后停止';
+  $('combo-help').hidden = comboTriggerMode.hidden;
 }
 comboTriggerMode.onchange = () => {
   const m = macro();
@@ -414,6 +464,7 @@ function startUnlimitedPreview(m, key) {
 }
 function showRunNotice(m, heldKey) {
   if (!showLoopNotice || !demo || webExperience) return;
+  if (heldKey && m.stopOnRelease) return;
   const action = heldKey ? '松开' : '停止';
   const presses = usesPlayback(m) ? m.playback.filter(event => event.action === 'down') : m.steps;
   const keys = m.recording ? recorder.loopLabels(m.recording)
@@ -648,6 +699,61 @@ function nextMacroName(prefix) {
   while (names.has(prefix + number)) number++;
   return prefix + number;
 }
+
+const macroList = $('macro-list');
+const macroContextMenu = document.createElement('div');
+macroContextMenu.id = 'macro-context-menu';
+macroContextMenu.setAttribute('popover', 'auto');
+macroContextMenu.setAttribute('aria-label', '宏操作');
+let copiedMacro = null;
+
+const copyMacroButton = button('复制', () => {});
+const pasteMacroButton = button('粘贴', () => {
+  macroContextMenu.hidePopover();
+  if (!copiedMacro) return;
+  const owner = profile();
+  if (owner.macros.length >= 1000) return toast('当前配置的宏数量已达上限。');
+  stopRecording();
+  discardEmptyMacro();
+  const item = structuredClone(copiedMacro);
+  item.id = nextId++;
+  item.name = nextMacroName(item.name + ' 副本 ');
+  item.trigger = '';
+  if (item.behavior === 'repeat') item.enabled = false;
+  owner.macros.push(item);
+  selectedMacro = item.id;
+  render();
+  macroList.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest'});
+  toast('已粘贴宏');
+});
+macroContextMenu.append(copyMacroButton, pasteMacroButton);
+document.body.append(macroContextMenu);
+
+macroList.closest('aside').addEventListener('contextmenu', event => {
+  const row = event.target.closest('.macro-item');
+  if (!ready || event.target.closest('input') ||
+      (!macroList.contains(event.target) && event.target !== event.currentTarget)) return;
+  event.preventDefault();
+  const index = Array.prototype.indexOf.call(macroList.children, row);
+  const source = profile().macros[index];
+  copyMacroButton.disabled = !source || isNewEmptyMacro(source);
+  pasteMacroButton.disabled = !copiedMacro;
+  copyMacroButton.onclick = () => {
+    copiedMacro = structuredClone(source);
+    pasteMacroButton.disabled = false;
+    macroContextMenu.hidePopover();
+    toast('已复制宏');
+  };
+  if (!macroContextMenu.matches(':popover-open')) macroContextMenu.showPopover();
+  const bounds = row?.getBoundingClientRect();
+  const keyboard = event.clientX === 0 && event.clientY === 0 && bounds;
+  const x = keyboard ? bounds.left : event.clientX;
+  const y = keyboard ? bounds.bottom : event.clientY;
+  macroContextMenu.style.left = Math.max(0, Math.min(x, innerWidth - macroContextMenu.offsetWidth)) + 'px';
+  macroContextMenu.style.top = Math.max(0, Math.min(y, innerHeight - macroContextMenu.offsetHeight)) + 'px';
+  macroContextMenu.querySelector('button:enabled')?.focus({preventScroll:true});
+});
+
 function addMacro(recorded = false) {
   if (!ready) return;
   closeAddMacroMenu();
@@ -933,7 +1039,6 @@ $('behavior').addEventListener('keydown', event => {
   choices[next].click();
   choices[next].focus();
 });
-$('show-macro-names').onchange=e=>{showMacroNames=e.target.checked;render();queueSave();};
 $('macro-enabled').onchange=e=>{const m=macro();if(!m)return;m.enabled=e.target.checked;render();toast(m.enabled?'当前宏已启用。':'当前宏已停用，仍可在下方测试。');};
 $('enable-macros').onchange=e=>{if(!desktopBridge){e.target.checked=macroEnabled;toast('全局宏只能在桌面软件中启用。');return;}macroEnabled=e.target.checked;queueSave();toast(macroEnabled?'正在启用全局宏…':'宏已关闭。');};
 function encodeCapturedKey(key) {
@@ -1180,11 +1285,11 @@ $('window-minimize').onclick=()=>sendWindowCommand('minimize');$('window-close')
 topBar.addEventListener('mousedown',event=>{if(event.button===0&&!event.target.closest('button,input,label,.profile-picker'))sendWindowCommand('drag');});
 if (desktopBridge) {
   const root = document.documentElement;
-  const edgeWidth = 8;
+  const edgeWidth = parseFloat(getComputedStyle(root).getPropertyValue('--resize-edge')) || 6;
   let activeResizeDirection = '';
   const resizeDirection = ({clientX:x, clientY:y}) => {
-    const horizontal = x < edgeWidth ? 'w' : '';
-    const vertical = y < edgeWidth ? 'n' : '';
+    const horizontal = x < edgeWidth ? 'w' : x >= innerWidth - edgeWidth ? 'e' : '';
+    const vertical = y < edgeWidth ? 'n' : y >= innerHeight - edgeWidth ? 's' : '';
     return vertical + horizontal;
   };
   const showResizeCursor = direction => {
@@ -1226,7 +1331,7 @@ if(desktopBridge)window.chrome.webview.addEventListener('message',event=>{const 
 const recorder = createMacroRecorder();
 loadState().finally(() => {
   ready = true;
-  $('show-macro-names').checked = showMacroNames;
+  darkMode.disabled = false;
   if (storageBlocked) macroEnabled = false;
   $('enable-macros').checked = macroEnabled;
   $('enable-macros').disabled = storageBlocked;
@@ -1260,6 +1365,7 @@ const shortcutInput = $('shortcut-key');
 const shortcutSave = $('shortcut-save');
 const defaultHoldInput = $('default-hold');
 const defaultGapInput = $('default-gap');
+const macroNamesSetting = $('show-macro-names');
 const loopNoticeSetting = $('show-loop-notice');
 const shortcutCancel = $('shortcut-cancel');
 let pendingSettings;
@@ -1269,7 +1375,8 @@ async function saveSettings(settings) {
     clearTimeout(saveTimer);
     saveTimer = null;
     await persistState({...statePayload(), ...settings});
-    ({defaultHold, defaultGap, showLoopNotice} = settings);
+    ({defaultHold, defaultGap, showMacroNames, showLoopNotice} = settings);
+    renderList();
     sendMacroState();
     shortcutDialog.close();
     toast('设置已保存。');
@@ -1321,6 +1428,7 @@ $('shortcut-settings').onclick = () => {
   $('shortcut-error').textContent = '';
   defaultHoldInput.value = defaultHold;
   defaultGapInput.value = defaultGap;
+  macroNamesSetting.checked = showMacroNames;
   loopNoticeSetting.checked = showLoopNotice;
   pendingSettings = null;
   shortcutInput.value = previewShortcut;
@@ -1340,6 +1448,7 @@ $('shortcut-form').onsubmit = event => {
   const settings = {
     defaultHold: defaultHoldInput.valueAsNumber,
     defaultGap: defaultGapInput.valueAsNumber,
+    showMacroNames: macroNamesSetting.checked,
     showLoopNotice: loopNoticeSetting.checked
   };
   shortcutSave.disabled = true;

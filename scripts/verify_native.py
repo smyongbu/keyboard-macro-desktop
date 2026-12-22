@@ -22,7 +22,7 @@ def main():
     receipt=json.loads((data/'启动验收.json').read_text(encoding='utf-8'))
     preflight=json.loads((data/'WebView2检测验收.json').read_text(encoding='utf-8'));assert all(preflight.values())
     guide=json.loads((data/'WebView2引导窗口验收.json').read_text(encoding='utf-8'));assert all(guide.values())
-    assert all(receipt.get(k) for k in ['firstFrame','webResizeCommands','webViewReservesResizeEdges','resizeUpdatesWebView','title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','programPickerReady','shortcutSettings','playbackVerified','nativeFrame','resizeEdges','minimize'])
+    assert all(receipt.get(k) for k in ['firstFrame','webResizeCommands','webViewFillsClient','resizeUpdatesWebView','title','fonts','controls','macroDisabled','demoDisabled','apiSave','apiWindows','programPickerReady','shortcutSettings','playbackVerified','nativeFrame','resizeEdges','minimize'])
     config=data/'按键助手配置'
     assert not (data/'按键助手配置.json').exists()
     assert not (config/'配置索引.json').exists()

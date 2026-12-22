@@ -8,7 +8,7 @@
 .profile-program {
   width: 100%;
   overflow: hidden;
-  background: #fff;
+  background: var(--control, #fff);
   color: var(--muted);
   font-size: 11px;
   font-weight: 400;
@@ -34,15 +34,15 @@
 
 .behavior-switch > button[aria-pressed="true"],
 .execution-option:has([aria-pressed="true"]) {
-  border-color: var(--green);
-  background: var(--green);
+  border-color: var(--solid, var(--green));
+  background: var(--solid, var(--green));
   color: #fff;
   font-weight: 500;
 }
 
 .field-label {
   font-size: 13px;
-  color: #47564e;
+  color: var(--label, #47564e);
 }
 
 .sequence-compose {
@@ -149,8 +149,8 @@ textarea::placeholder {
   place-items: center;
   border-color: #d7b5b5;
   border-radius: 50%;
-  background: #fff;
-  color: #a83434;
+  background: var(--control, #fff);
+  color: var(--danger, #a83434);
   font: 13px/1 "Segoe UI", sans-serif;
   opacity: 0;
   pointer-events: none;
@@ -168,7 +168,7 @@ textarea::placeholder {
 .sequence-key-remove:hover,
 .sequence-key-remove:focus-visible {
   border-color: #b86565;
-  background: #fff0f0;
+  background: var(--danger-bg, #fff0f0);
 }
 
 @media (hover: none) {
@@ -224,7 +224,7 @@ textarea::placeholder {
   color: var(--muted);
   font-size: 13px;
 }
-#timing-form input { width: 100%; color: #202b29; appearance: textfield; }
+#timing-form input { width: 100%; color: var(--label, #202b29); appearance: textfield; }
 #timing-form input::-webkit-inner-spin-button,
 #timing-form input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 
@@ -261,7 +261,7 @@ textarea::placeholder {
 }
 
 .sequence-time-input[type="number"]:is(:hover, :focus) {
-  background: white;
+  background: var(--input, white);
   border-color: #9bc4ad;
   color: var(--green);
 }
@@ -287,8 +287,8 @@ textarea::placeholder {
   gap: 3px 4px;
   justify-items: center;
   border-radius: 7px;
-  background: #f5f9f6;
-  box-shadow: 0 0 0 1px #d8e1db;
+  background: var(--inset, #f5f9f6);
+  box-shadow: 0 0 0 1px var(--input-line, #d8e1db);
 }
 
 .repeat-keys .sequence-hold,
@@ -348,7 +348,7 @@ textarea::placeholder {
 
 .execution-option:has(button[aria-pressed="true"]) {
   flex-basis: 192px;
-  min-width: 212px;
+  min-width: 240px;
   justify-content: center;
   gap: 8px;
 }
@@ -412,7 +412,7 @@ textarea::placeholder {
   font-size: 13px;
 }
 
-#combo-trigger-mode option { background: #fff; color: #202b29; }
+#combo-trigger-mode option { background: var(--control, #fff); color: var(--label, #202b29); }
 #combo-trigger-mode:hover { background: rgb(255 255 255 / 12%); }
 
 #hold-repeat-settings {
@@ -425,7 +425,7 @@ textarea::placeholder {
   height: 24px;
   cursor: text;
   border-radius: 4px;
-  background: #fff;
+  background: var(--input, #fff);
   color: var(--green);
   font-size: 13px;
   white-space: nowrap;
@@ -437,7 +437,7 @@ textarea::placeholder {
 }
 
 #hold-repeat-settings:focus-within {
-  background: #dcf5e9;
+  background: var(--soft-key, #dcf5e9);
 }
 
 #combo-trigger-mode:focus-visible {
@@ -445,6 +445,7 @@ textarea::placeholder {
   outline-offset: 2px;
 }
 
+#combo-mode-hint,
 #execution-hint {
   position: absolute;
   bottom: calc(100% + 13px);
@@ -461,6 +462,7 @@ textarea::placeholder {
   pointer-events: none;
 }
 
+#combo-mode-hint::after,
 #execution-hint::after {
   content: "";
   position: absolute;
@@ -469,6 +471,43 @@ textarea::placeholder {
   transform: translateX(-50%);
   border: 5px solid transparent;
   border-top-color: #263d35;
+}
+
+#combo-help {
+  position: relative;
+  margin-right: 5px;
+}
+
+#combo-help-button {
+  display: block;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: white;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 600;
+}
+
+#combo-help-button:is(:hover, :focus) {
+  color: var(--green);
+  background: var(--input, white);
+}
+
+#combo-mode-hint {
+  display: none;
+  white-space: nowrap;
+  text-align: left;
+  padding: 8px 12px;
+  line-height: 1.7;
+  z-index: 10;
+}
+
+#combo-help-button:is(:hover, :focus) + #combo-mode-hint {
+  display: block;
 }
 
 #hold-repeat-settings input {
@@ -513,7 +552,7 @@ textarea::placeholder {
 
 .test-field label {
   flex-shrink: 0;
-  color: #47564e;
+  color: var(--label, #47564e);
   font-size: 13px;
 }
 
@@ -547,7 +586,7 @@ textarea::placeholder {
   margin-top: 4px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--control, #fff);
 }
 #profile {
   flex: 1;
@@ -618,7 +657,7 @@ textarea::placeholder {
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--control, #fff);
   box-shadow: 0 10px 28px #173d2b1f;
 }
 
@@ -647,7 +686,7 @@ textarea::placeholder {
 }
 
 .profile-menu-actions .danger {
-  color: #b42318;
+  color: var(--danger, #b42318);
 }
 
 .profile-menu-editor {
@@ -685,11 +724,11 @@ textarea::placeholder {
 
 .macro-name-input:hover {
   border-color: var(--line);
-  background: #fff;
+  background: var(--control, #fff);
 }
 
 .macro-name-input:focus-visible {
-  background: #fff;
+  background: var(--control, #fff);
 }
 
 .macro-select {
@@ -738,6 +777,27 @@ textarea::placeholder {
   padding-bottom: 2px;
   color: inherit;
 }
+
+/* 选中行四边等宽，停用的宏即使选中也保持透明。 */
+.macro-item[data-enabled="true"] {
+  --row-bg: rgb(24 155 89 / 4%);
+  --row-selected: rgb(24 155 89 / 14%);
+  --row-accent: #116744;
+  background: var(--row-bg);
+}
+.dark .macro-item[data-enabled="true"] {
+  --row-bg: rgb(114 223 179 / 10%);
+  --row-selected: rgb(114 223 179 / 22%);
+  --row-accent: #8aebc3;
+}
+.macro-item[aria-current="true"] {
+  background: var(--row-selected, transparent);
+  border-color: var(--row-accent, currentColor);
+  color: inherit;
+}
+.macro-item[aria-current="false"]:hover { border-color: var(--line); }
+.macro-item .macro-select:hover:not(:disabled) { background: transparent; }
+.macro-item .macro-select, .macro-item .macro-trigger { color: inherit; }
 
 .macro-item.compact .label {
   display: flex;
@@ -849,7 +909,7 @@ textarea::placeholder {
   width: 30px;
   height: 18px;
   border-radius: 12px;
-  background: #c7d0ca;
+  background: var(--track, #c7d0ca);
   transition: background .16s;
 }
 
@@ -880,13 +940,13 @@ textarea::placeholder {
 }
 
 .name-toggle:has(input:disabled) {
-  color: #87918d;
+  color: var(--disabled, #87918d);
   cursor: not-allowed;
 }
 
 .name-toggle input:disabled + .toggle-track {
-  background: #d7ddda;
-  box-shadow: inset 0 0 0 1px #cbd3ce;
+  background: var(--input-line, #d7ddda);
+  box-shadow: inset 0 0 0 1px var(--input-line, #cbd3ce);
 }
 
 .name-toggle input:disabled + .toggle-track::after {
@@ -898,12 +958,46 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
-/* 以编辑区的实际宽度换行，录制宏在触发行另有启用和删除控件。 */
-@container (max-width: 620px) {
-  .sequence-control-row .flex { display: contents; }
+/* 桌面最小窗口在 175% 缩放下，编辑区约 573px。 */
+@container (min-width: 550px) and (max-width: 620px) {
+  #behavior:not(.recorded) {
+    gap: 4px;
+    padding-left: 0;
+  }
+  #behavior:not(.recorded) button { font-size: 13px; }
+  #behavior:not(.recorded) .execution-option:has([aria-pressed="true"]) {
+    min-width: 222px;
+    gap: 5px;
+  }
+}
+
+/* 录制宏保存后，给同一行的启用开关和删除按钮留出空间。 */
+@container (min-width: 572px) and (max-width: 660px) {
+  #behavior.recorded {
+    gap: 4px;
+    padding-left: 0;
+  }
+  #behavior.recorded .execution-option:has([aria-pressed="true"]) {
+    min-width: 202px;
+    gap: 3px;
+  }
+  #behavior.recorded #combo-trigger-mode { padding-inline: 6px 19px; }
+  #behavior.recorded + .macro-enabled-toggle { padding-left: 0; }
+  .trigger-field:has(#behavior.recorded):has(#delete-macro:not([hidden])) .key-input {
+    flex-basis: 78px;
+    min-width: 78px;
+  }
+}
+
+@container (width < 572px) {
   .trigger-field:has(.recorded) {
     grid-template-columns: max-content minmax(0, 1fr) auto auto;
   }
+  .trigger-field:has(.recorded) .flex { display: contents; }
+  #behavior.recorded { grid-area: 2 / 1 / auto / -1; padding-left: 0; }
+}
+@container (width < 550px) {
+  .sequence-control-row .flex { display: contents; }
   #behavior { grid-area: 2 / 1 / auto / -1; padding-left: 0; }
 }
 
@@ -960,9 +1054,9 @@ textarea::placeholder {
 .profile-option-row { display: flex; align-items: center; border-radius: 5px; }
 .profile-option-row .profile-option { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-option-row:has([aria-checked="true"]), .profile-option-row:hover { background: var(--soft); }
-.profile-remove { flex: 0 0 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: #b42318; opacity: 0; pointer-events: none; }
+.profile-remove { flex: 0 0 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--danger, #b42318); opacity: 0; pointer-events: none; }
 .profile-option-row:hover .profile-remove { opacity: 1; pointer-events: auto; }
-.profile-remove:hover { background: #fee4e2; }
+.profile-remove:hover { background: var(--danger-bg, #fee4e2); }
 
 .top > .profile-picker { flex: 0 1 190px; min-width: 140px; }
 .top .profile-current, .top .profile-inline-rename { margin-top: 0; }
@@ -1013,7 +1107,7 @@ aside { --sidebar-text-inset: 7px; }
 .settings-row {
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #f8faf8;
+  background: var(--control, #f8faf8);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1090,9 +1184,9 @@ aside { --sidebar-text-inset: 7px; }
 .capture-field { position:relative; flex:1; min-width:0; display:flex }
 .capture-field > input:not(:placeholder-shown) { color:transparent; caret-color:transparent }
 .capture-field .keycaps { position:absolute; inset:3px 6px; display:flex; gap:4px; align-items:center; overflow:hidden; pointer-events:none }
-.capture-field .keycaps kbd { flex:none; font:inherit; font-size:13px; min-width:22px; text-align:center; line-height:23px; padding:0 5px; background:#f1f7f4; border:1px solid #cbded4; border-radius:5px; color:#184c39 }
+.capture-field .keycaps kbd { flex:none; font:inherit; font-size:13px; min-width:22px; text-align:center; line-height:23px; padding:0 5px; background:var(--soft-key, #f1f7f4); border:1px solid var(--selection-line, #cbded4); border-radius:5px; color:var(--selection-text, #184c39) }
 
-#add-macro-menu {
+:is(#add-macro-menu, #macro-context-menu) {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -1103,7 +1197,7 @@ aside { --sidebar-text-inset: 7px; }
   background: var(--surface);
   box-shadow: 0 6px 18px #192c2526;
 }
-#add-macro-menu button {
+:is(#add-macro-menu, #macro-context-menu) button {
   display: block;
   width: 100%;
   min-height: 31px;
@@ -1114,4 +1208,22 @@ aside { --sidebar-text-inset: 7px; }
   font-size: 13px;
   white-space: nowrap;
 }
-#add-macro-menu button:is(:hover, :focus-visible) { background: var(--soft); }
+:is(#add-macro-menu, #macro-context-menu) button:is(:hover, :focus-visible) { background: var(--soft); }
+
+.dark { --track: #60706e; --soft-key: var(--soft); }
+.dark .name-toggle input:checked + .toggle-track::after { background: #10372a; }
+.dark .sequence-key {
+  border-color: var(--input-line);
+  background: linear-gradient(#354143, #273032);
+  color: #e2f6ed;
+  box-shadow: inset 0 1px #ffffff0d, 0 2px 2px #0004;
+}
+.dark .sequence-key:hover { background: var(--pressed); border-color: var(--green); }
+.dark .sequence-key:is(:active, .recording),
+.dark .sequence-step.test-active .sequence-key {
+  background: var(--solid);
+  border-color: var(--green);
+  box-shadow: inset 0 1px 3px #0003;
+}
+.dark .sequence-key-remove { border-color: #955457; }
+.dark .profile-menu { box-shadow: 0 10px 28px #0005; }

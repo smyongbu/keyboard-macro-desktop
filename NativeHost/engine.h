@@ -550,7 +550,7 @@ public:
         std::shared_ptr<Job> looping;
         for (const auto& [id, job] : jobs) {
             if (job->done.load(std::memory_order_acquire) || Stopped(*job)) continue;
-            if (job->holdingLast.load(std::memory_order_acquire)) return job;
+            if (!job->stopOnRelease && job->holdingLast.load(std::memory_order_acquire)) return job;
             if (!looping && job->unlimited) looping = job;
         }
         return looping;

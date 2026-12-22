@@ -128,25 +128,13 @@ def log(message, error=False):
     with (directory / ('错误.log' if error else '运行.log')).open('a', encoding='utf-8') as file:
         file.write(f'{datetime.datetime.now().isoformat(timespec="seconds")} [{OPERATION}] {message}\n')
 
-def main():
-    parser = argparse.ArgumentParser(description='按键助手界面开发入口')
-    parser.add_argument('--verify-only', action='store_true')
-    parser.add_argument('--no-browser', action='store_true')
-    parser.add_argument('--port', type=int, default=47843)
-    args = parser.parse_args()
-    log('开始检查界面开发入口')
-    for name in ('index.html', 'style.css', 'sidebar.css', 'window.css', 'fonts.css', 'app.js', 'recorder.js', 'recorder.css'):
-        if not (ROOT / name).is_file():
-            log('缺少界面文件：' + name, error=True)
-            print('缺少界面文件：' + name, file=sys.stderr)
-            return 1
-        (ROOT / name).read_text(encoding='utf-8')
-    if args.verify_only:
-        log('检查通过，未打开界面')
-        print('检查通过：Python、中文路径和正式前端文件可用。')
-        return 0
-
+def create_server(port):
     class Handler(SimpleHTTPRequestHandler):
+        def end_headers(self):
+            # 开发时页面和资源可能分次写入，同一地址不能沿用上次的样式或脚本。
+            self.send_header('Cache-Control', 'no-store')
+            super().end_headers()
+
         def do_GET(self):
             path = self.path.split('?', 1)[0]
             if path in ('/', '/index.html'):
@@ -169,7 +157,6 @@ def main():
                     payload = json.dumps({'error': '无法读取本地配置。'}, ensure_ascii=False).encode('utf-8')
                     self.send_response(500)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
-                self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -183,7 +170,6 @@ def main():
                     payload = json.dumps({'error': '无法读取已打开的程序。'}, ensure_ascii=False).encode('utf-8')
                     self.send_response(500)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
-                self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -213,7 +199,6 @@ def main():
                 response = json.dumps({'error': '无法保存本地配置。'}, ensure_ascii=False).encode('utf-8')
                 self.send_response(400)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(response)))
             self.end_headers()
             self.wfile.write(response)
@@ -229,8 +214,29 @@ def main():
                 self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             super().server_bind()
 
+    return Server(('127.0.0.1', port), functools.partial(Handler, directory=str(ROOT)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='按键助手界面开发入口')
+    parser.add_argument('--verify-only', action='store_true')
+    parser.add_argument('--no-browser', action='store_true')
+    parser.add_argument('--port', type=int, default=47843)
+    args = parser.parse_args()
+    log('开始检查界面开发入口')
+    for name in ('index.html', 'style.css', 'sidebar.css', 'window.css', 'fonts.css', 'app.js', 'recorder.js', 'recorder.css'):
+        if not (ROOT / name).is_file():
+            log('缺少界面文件：' + name, error=True)
+            print('缺少界面文件：' + name, file=sys.stderr)
+            return 1
+        (ROOT / name).read_text(encoding='utf-8')
+    if args.verify_only:
+        log('检查通过，未打开界面')
+        print('检查通过：Python、中文路径和正式前端文件可用。')
+        return 0
+
     try:
-        server = Server(('127.0.0.1', args.port), functools.partial(Handler, directory=str(ROOT)))
+        server = create_server(args.port)
     except OSError:
         log('开发服务启动失败：端口不可用', error=True)
         print('无法启动：开发端口已占用。请关闭之前的开发窗口或使用 --port 指定其他端口。', file=sys.stderr)
