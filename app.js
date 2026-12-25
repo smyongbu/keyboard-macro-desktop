@@ -7,7 +7,7 @@ const nativePage = document.documentElement.hasAttribute('data-native');
 const desktop = nativePage || (!webExperience && params.get('desktop') === '1');
 document.documentElement.classList.toggle('desktop-host',desktop);
 document.documentElement.classList.toggle('preview-host', demo && !desktop && !webExperience);
-let nextId=10, selectedProfile=1, selectedMacro=1, recording=null, dialogAction=null, dialogRequiresValue=true, toastTimer, saveTimer, showMacroNames=false, profileMenuAction=null, activeTest=null, ready=false, macroEnabled=true;
+let nextId=10, selectedProfile=1, selectedMacro=1, recording=null, dialogAction=null, dialogRequiresValue=true, toastTimer, saveTimer, showMacroNames=false, activeTest=null, ready=false, macroEnabled=true;
 let defaultHold = 50, defaultGap = 30, showLoopNotice = true;
 let recordStartKey = '';
 const makeSteps=(text,hold=defaultHold,gap=defaultGap)=>Array.from(text).map(key=>({key,hold,gap}));
@@ -58,10 +58,10 @@ function reconcileNewMacro() {
   remove.hidden = pending && !!item.recording;
   remove.textContent = pending ? '取消添加' : '删除宏';
 }
-function canEditPlayback(m) {
-  return profile().playbackMode === 'quickInput' && (m.behavior === 'once' || m.behavior === 'hold');
+function usesPlayback(m, owner = profile()) {
+  return m && owner.playbackMode === 'quickInput' &&
+    (m.behavior === 'once' || m.behavior === 'hold') && m.playback?.length > 0;
 }
-function usesPlayback(m) { return m && canEditPlayback(m) && m.playback?.length > 0; }
 function macroKeySummary(item){
  if(item.recording)return recorder.summary(item.recording);
  if(usesPlayback(item))return item.playback.slice(0,6).map(describeEvent).join(' · ') + (item.playback.length>6?' …':'');return item.steps.length?item.steps.map(step=>sequenceKeyLabel(step.key)).join(' '):'未添加按键';}
@@ -284,21 +284,529 @@ async function loadState(){
   try {
     const saved = await readState();
     applyTheme(saved?.darkMode === true);
-    if(!saved||!Array.isArray(saved.profiles)||!saved.profiles.length)return;profiles=saved.profiles;profiles.forEach(item=>item.macros?.forEach(entry=>{if(typeof entry.enabled!=='boolean')entry.enabled=true;normalizeStepHolds(entry);}));selectedProfile=profiles.some(item=>item.id===saved.selectedProfile)?saved.selectedProfile:profiles[0].id;const current=profile();selectedMacro=current.macros.some(item=>item.id===saved.selectedMacro)?saved.selectedMacro:current.macros[0]?.id;if(Number.isInteger(saved.defaultHold)&&saved.defaultHold>=1&&saved.defaultHold<=60000)defaultHold=saved.defaultHold;if(Number.isInteger(saved.defaultGap)&&saved.defaultGap>=0&&saved.defaultGap<=60000)defaultGap=saved.defaultGap;for(const item of profiles){item.inputMethod='keybd_event';}recordStartKey=/^F(?:[1-9]|1[0-2])$/.test(saved.recordStartKey) ? saved.recordStartKey : '';showLoopNotice=saved.showLoopNotice!==false;showMacroNames=saved.showMacroNames===true;macroEnabled=saved.macroEnabled!==false;const ids=profiles.flatMap(item=>[item.id,...item.macros.map(entry=>entry.id)]).filter(Number.isFinite);nextId=Math.max(10,...ids)+1;}catch{storageBlocked=true;toast('配置读取失败，已暂停保存。请检查配置文件后重新打开。');}}
+    if (!Array.isArray(saved?.profiles) || !saved.profiles.length) return;
+    if (Number.isInteger(saved.defaultHold) && saved.defaultHold >= 1 && saved.defaultHold <= 60000) defaultHold = saved.defaultHold;
+    if (Number.isInteger(saved.defaultGap) && saved.defaultGap >= 0 && saved.defaultGap <= 60000) defaultGap = saved.defaultGap;
+
+    // 先用宏所属的配置恢复按键数据。启动时的默认编号可能早已被删除。
+    normalizeProfileParents(saved.profiles);
+    for (const owner of saved.profiles) {
+      owner.inputMethod = 'keybd_event';
+      for (const entry of owner.macros) {
+        if (typeof entry.enabled !== 'boolean') entry.enabled = true;
+        normalizeStepHolds(entry, owner);
+      }
+    }
+    const current = saved.profiles.find(item => item.id === saved.selectedProfile) || saved.profiles[0];
+    const active = current.macros.find(item => item.id === saved.selectedMacro) || current.macros[0];
+    const ids = saved.profiles.flatMap(item => [item.id, ...item.macros.map(entry => entry.id)]);
+    nextId = Math.max(10, ...ids.filter(Number.isFinite)) + 1;
+    profiles = saved.profiles;
+    selectedProfile = current.id;
+    resolveProfileNames(current);
+    selectedMacro = active?.id;
+    recordStartKey = /^F(?:[1-9]|1[0-2])$/.test(saved.recordStartKey) ? saved.recordStartKey : '';
+    showLoopNotice = saved.showLoopNotice !== false;
+    showMacroNames = saved.showMacroNames === true;
+    macroEnabled = saved.macroEnabled !== false;
+  } catch {
+    storageBlocked = true;
+    toast('配置读取失败，已暂停保存。请检查配置文件后重新打开。');
+  }
+}
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2800);}
 function button(text,fn,cls=''){const b=document.createElement('button');b.type='button';b.textContent=text;b.className=cls;b.onclick=fn;return b;}
-function profileMenuEditor(){
- if(!profileMenuAction)return null;const form=document.createElement('form');form.className='profile-menu-editor';const input=document.createElement('input');input.type='text';input.setAttribute('aria-label','新配置名称');input.value='新配置';input.required=true;const confirm=button('确定',null,'profile-menu-confirm');confirm.type='submit';form.append(input,confirm);form.onsubmit=e=>{e.preventDefault();const name=input.value.trim();if(!name){input.focus();return;}const p={id:nextId++,name,program:'',macros:[]};profiles.push(p);selectedProfile=p.id;selectedMacro=null;profileMenuAction=null;closeProfileMenu();render();};queueMicrotask(()=>{input.focus();input.select();});return form;
+// 父配置文件缺失时，保留能读到的子配置，避免它挂到以后复用的编号下。
+function normalizeProfileParents(items) {
+  const roots = new Set(items.filter(p => p.parentId == null).map(p => p.id));
+  for (const p of items) {
+    if (!roots.has(p.parentId)) delete p.parentId;
+  }
 }
+
+// 同级名称只用于显示和校验，切换、编辑、删除都使用原配置对象。
+const profileButton = $('profile');
+const profileMenu = $('profile-menu');
+const rootPanel = $('profile-roots');
+const childPanel = $('profile-children');
+let expandedProfile = null;
+let profileHoverTimer;
+let cancelProfileDrag = null;
+
+function profileNameKey(name) {
+  return name.trim().toLowerCase();
+}
+
+function profilesUnder(parent) {
+  return profiles.filter(item => item.parentId === parent?.id);
+}
+
+function hasSameName(parentId, name, except) {
+  const key = profileNameKey(name);
+  return profiles.some(other => other !== except && other.parentId === parentId && profileNameKey(other.name) === key);
+}
+
+function availableProfileName(parentId, name) {
+  let candidate = name;
+  let index = 2;
+  while (hasSameName(parentId, candidate)) candidate = name + '（' + index++ + '）';
+  return candidate;
+}
+
+// 优先保留当前名称，生成新名字时也避开尚未遍历的原名。
+function resolveProfileNames(current) {
+  const seen = new Map();
+  for (const item of [current, ...profiles.filter(item => item !== current)]) {
+    if (!seen.has(item.parentId)) seen.set(item.parentId, new Set());
+    const names = seen.get(item.parentId);
+    const key = profileNameKey(item.name);
+    if (names.has(key)) {
+      item.name = availableProfileName(item.parentId, item.name.trim());
+    }
+    names.add(profileNameKey(item.name));
+  }
+}
+
+function renderProfileLabel() {
+  const current = profile();
+  const parent = profiles.find(item => item.id === current.parentId);
+  const caption = current.name;
+  const prefix = parent?.name || '';
+  $('profile-parent').hidden = !parent;
+  $('profile-parent').textContent = prefix;
+  $('profile-label').textContent = current.name;
+  profileButton.title = parent ? prefix + ' / ' + caption : caption;
+  profileButton.setAttribute('aria-label', '当前配置 ' + profileButton.title + '，点击切换');
+}
+
+function closeProfileMenu() {
+  cancelProfileDrag?.();
+  clearTimeout(profileHoverTimer);
+  expandedProfile = null;
+  profileMenu.hidePopover();
+  profileButton.setAttribute('aria-expanded', 'false');
+  rootPanel.inert = false;
+  childPanel.hidden = true;
+  rootPanel.replaceChildren();
+  childPanel.replaceChildren();
+}
+
+function selectProfile(item) {
+  closeProfileMenu();
+  profileButton.focus({preventScroll:true});
+  if (item.id === selectedProfile) return;
+  stopRecording();
+  selectedProfile = item.id;
+  selectedMacro = item.macros[0]?.id;
+  render();
+}
+
+function createProfile(name, parent) {
+  const item = {id:nextId++, name, program:parent?.program || '', macros:[]};
+  if (parent) {
+    item.parentId = parent.id;
+    item.programTitle = parent.programTitle;
+  }
+  profiles.push(item);
+  selectProfile(item);
+}
+
+function deleteProfile(item, parent) {
+  const children = profilesUnder(item);
+  const path = parent ? parent.name + ' / ' + item.name : item.name;
+  let prompt = '删除配置“' + path + '”？';
+  if (children.length) prompt += '其下的 ' + children.length + ' 个子配置将保留为独立配置。';
+  showConfirm(prompt, () => {
+    const index = profiles.indexOf(item);
+    if (index < 0 || profiles.length === 1) return;
+    closeProfileMenu();
+    profiles.splice(index, 1);
+    for (const child of children) {
+      child.name = availableProfileName(undefined, child.name);
+      delete child.parentId;
+    }
+    if (selectedProfile === item.id) {
+      selectedProfile = (parent || children[0] || profiles[0]).id;
+      selectedMacro = profile().macros[0]?.id;
+      render();
+    } else {
+      renderProfileLabel();
+      queueSave(false);
+    }
+  });
+}
+
+function editProfile(panel, parent, item) {
+  clearTimeout(profileHoverTimer);
+  if (!parent) hideChildProfiles();
+  const level = parent ? '子配置' : '配置';
+  if (webExperience) {
+    if (item) deleteProfile(item, parent);
+    else createProfile(availableProfileName(parent?.id, level + ' ' + nextId), parent);
+    return;
+  }
+
+  // 子项编辑期间固定父项，鼠标经过另一组时保留输入。
+  rootPanel.inert = !!parent;
+  const form = $('profile-form').content.firstElementChild.cloneNode(true);
+  const input = form.querySelector('input');
+  const error = form.querySelector('.error');
+  const remove = form.querySelector('.profile-remove');
+  form.querySelector('label').textContent = (item ? '重命名' : '添加') + level;
+  form.querySelector('.profile-menu-confirm').textContent = item ? '保存' : '添加';
+  input.value = item?.name || '';
+  input.placeholder = '输入' + level + '名称';
+  remove.hidden = !item || profiles.length === 1;
+  remove.onclick = () => deleteProfile(item, parent);
+
+  function backToList() {
+    rootPanel.inert = false;
+    renderProfilePanel(panel, parent);
+    const selector = item ? '[data-profile-id="' + item.id + '"] .profile-option' : '.profile-add';
+    panel.querySelector(selector).focus();
+  }
+  form.querySelector('.profile-cancel').onclick = backToList;
+  form.onkeydown = event => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    backToList();
+  };
+  input.oninput = () => {
+    input.removeAttribute('aria-invalid');
+    error.textContent = '';
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (item && name === item.name) return backToList();
+    if (!name || hasSameName(parent?.id, name, item)) {
+      error.textContent = name ? '同级已有此名称，请换一个。' : '请填写名称。';
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
+    if (!item) return createProfile(name, parent);
+    item.name = name;
+    renderProfileLabel();
+    queueSave(false);
+    backToList();
+  };
+  panel.replaceChildren(form);
+  input.focus();
+  input.select();
+}
+
+// 两栏共用同一块弹层。延迟切组，让斜向移入子栏时经过的父项保持原样。
+function hideChildProfiles() {
+  clearTimeout(profileHoverTimer);
+  expandedProfile = null;
+  const expanded = rootPanel.querySelector('[aria-expanded="true"]');
+  if (childPanel.contains(document.activeElement)) expanded?.parentElement.querySelector('.profile-option').focus();
+  expanded?.setAttribute('aria-expanded', 'false');
+  childPanel.hidden = true;
+  childPanel.replaceChildren();
+}
+
+function showChildProfiles(row, parent, focus) {
+  clearTimeout(profileHoverTimer);
+  if (!row.isConnected || rootPanel.inert || cancelProfileDrag) return;
+  if (expandedProfile !== parent) {
+    hideChildProfiles();
+    expandedProfile = parent;
+    row.querySelector('.profile-expand').setAttribute('aria-expanded', 'true');
+    childPanel.setAttribute('aria-label', parent.name + '的子配置');
+    renderProfilePanel(childPanel, parent);
+    childPanel.hidden = false;
+    childPanel.querySelector('[aria-checked="true"]')?.scrollIntoView({block:'nearest'});
+  }
+  if (focus) focusProfileOption(childPanel);
+}
+
+// 通过同级位置写回顺序，保留其他组的位置和当前配置的引用。
+function enableProfileReorder(list, items) {
+  let dragged = false;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function stopSettling(keepPosition) {
+    for (const animation of list.getAnimations({subtree:true})) {
+      if (animation.id !== 'profile-settle') continue;
+      if (keepPosition) animation.commitStyles();
+      animation.cancel();
+    }
+  }
+
+  function place(row, target) {
+    const rows = Array.from(list.children);
+    const origin = rows.indexOf(row);
+    // 松手可能发生在邻行让位的中途，从屏幕上的当前位置接着运动。
+    const tops = reducedMotion.matches ? null : rows.map(el => el.getBoundingClientRect().top);
+    stopSettling(false);
+    list.classList.remove('reordering');
+    row.classList.remove('dragging');
+    for (const el of rows) el.style.removeProperty('transform');
+    if (origin !== target) {
+      const [moved] = items.splice(origin, 1);
+      items.splice(target, 0, moved);
+      list.insertBefore(row, rows[target + (origin < target ? 1 : 0)] || null);
+      let index = 0;
+      for (let slot = 0; slot < profiles.length; slot++) {
+        if (profiles[slot].parentId === moved.parentId) profiles[slot] = items[index++];
+      }
+      row.querySelector('.profile-option').focus({preventScroll:true});
+      queueSave(false);
+    }
+    if (!tops) return;
+    const offsets = rows.map((el, i) => tops[i] - el.getBoundingClientRect().top);
+    rows.forEach((el, i) => {
+      if (Math.abs(offsets[i]) < 0.5) return;
+      el.animate([{transform:'translateY(' + offsets[i] + 'px)'}, {transform:'none'}],
+        {id:'profile-settle', duration:260, easing:'cubic-bezier(.2,.86,.28,1.08)'});
+    });
+  }
+
+  list.onkeydown = event => {
+    if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key) || cancelProfileDrag) return;
+    const row = event.target.closest('.profile-option-row');
+    if (!row) return;
+    event.preventDefault();
+    const target = Array.prototype.indexOf.call(list.children, row) + (event.key === 'ArrowDown' ? 1 : -1);
+    if (!list.children[target]) return;
+    clearTimeout(profileHoverTimer);
+    place(row, target);
+    row.scrollIntoView({block:'nearest'});
+  };
+
+  // 浏览器会在 pointerup 后补发 click，拖动时不能顺带切换配置。
+  list.addEventListener('click', event => {
+    if (dragged && event.detail) event.stopPropagation();
+  }, true);
+
+  list.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary || cancelProfileDrag) return;
+    dragged = false;
+    const option = event.target.closest('.profile-option');
+    if (!option) return;
+    clearTimeout(profileHoverTimer);
+    const row = option.parentElement;
+    const rows = Array.from(list.children);
+    const origin = rows.indexOf(row);
+    const pitch = rows[1].offsetTop - rows[0].offsetTop;
+    const bounds = list.getBoundingClientRect();
+    // 上一次落位还没结束时，也从鼠标实际按住的位置开始拖。
+    const grabOffset = event.clientY - row.getBoundingClientRect().top;
+    const maxScroll = list.scrollHeight - list.clientHeight;
+    const bottom = list.clientHeight - row.offsetHeight;
+    const lastTop = (rows.length - 1) * pitch;
+    let target;
+    let y = event.clientY;
+    let frame, lastTime, speed, scrollOffset;
+
+    // 用时间计算滚动距离，拖动行始终留在可见区域。
+    function scroll(time) {
+      frame = null;
+      if (!speed) return;
+      const distance = speed * Math.max(0, Math.min(32, time - lastTime));
+      lastTime = time;
+      scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset + distance));
+      list.scrollTop = scrollOffset;
+      preview();
+      if (speed > 0 ? scrollOffset < maxScroll : scrollOffset > 0) frame = requestAnimationFrame(scroll);
+    }
+
+    function preview() {
+      const offset = list.scrollTop;
+      const desired = y - grabOffset - bounds.top + offset;
+      const top = Math.max(offset, Math.min(lastTop, offset + bottom, desired));
+      row.style.transform = 'translate3d(0,' + (top - origin * pitch) + 'px,0)';
+      const next = Math.round(top / pitch);
+      if (target === next) return;
+      target = next;
+      rows.forEach((el, i) => {
+        if (i === origin) return;
+        const shift = i >= target && i < origin ? pitch : i > origin && i <= target ? -pitch : 0;
+        el.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+      });
+    }
+
+    function finish(release) {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('blur', cancelProfileDrag);
+      cancelProfileDrag = null;
+      option.onpointermove = option.onpointerup = option.onpointercancel = option.onlostpointercapture = null;
+      if (option.hasPointerCapture(event.pointerId)) option.releasePointerCapture(event.pointerId);
+      if (dragged) place(row, release ? target : origin);
+      if (!release) dragged = true;
+    }
+
+    cancelProfileDrag = () => finish(false);
+    window.addEventListener('blur', cancelProfileDrag);
+    option.setPointerCapture(event.pointerId);
+    option.onpointercancel = option.onlostpointercapture = cancelProfileDrag;
+    option.onpointerup = () => finish(true);
+    option.onpointermove = move => {
+      y = move.clientY;
+      if (!dragged) {
+        if (Math.hypot(move.clientX - event.clientX, y - event.clientY) <= 5) return;
+        dragged = true;
+        stopSettling(true);
+        list.classList.add('reordering');
+        row.classList.add('dragging');
+      }
+      preview();
+      const edge = Math.min(0, y - bounds.top - 24) + Math.max(0, y - bounds.bottom + 24);
+      speed = Math.max(-.48, Math.min(.48, edge * .02));
+      if (speed && !frame && maxScroll) {
+        scrollOffset = list.scrollTop;
+        lastTime = performance.now();
+        frame = requestAnimationFrame(scroll);
+      }
+    };
+  };
+}
+
+function renderProfilePanel(panel, parent) {
+  const list = document.createElement('div');
+  list.className = 'profile-options';
+  list.setAttribute('role', 'menu');
+  const level = parent ? '子配置' : '配置';
+  list.setAttribute('aria-label', level);
+  const items = profilesUnder(parent);
+  if (!items.length) {
+    list.setAttribute('role', 'status');
+    list.textContent = '暂无子配置';
+  }
+  const current = profile();
+  for (const item of items) {
+    const row = $('profile-row').content.firstElementChild.cloneNode(true);
+    row.dataset.profileId = item.id;
+    const select = row.querySelector('.profile-option');
+    const edit = row.querySelector('.profile-edit');
+    const expand = row.querySelector('.profile-expand');
+    row.querySelector('.profile-name').textContent = item.name;
+    select.title = item.name;
+    select.setAttribute('aria-checked', String(item.id === selectedProfile));
+    select.onclick = () => selectProfile(item);
+    edit.title = (webExperience ? '删除' : '编辑') + level + '“' + select.title + '”';
+    edit.setAttribute('aria-label', edit.title);
+    if (webExperience) {
+      edit.textContent = '×';
+      edit.hidden = profiles.length === 1;
+    }
+    edit.onclick = () => editProfile(panel, parent, item);
+    if (parent) {
+      expand.remove();
+    } else {
+      row.classList.toggle('profile-current-parent', current.parentId === item.id);
+      expand.setAttribute('aria-label', '展开' + select.title + '的子配置');
+      expand.onclick = () => showChildProfiles(row, item, true);
+      row.onmouseenter = () => {
+        if (cancelProfileDrag) return;
+        clearTimeout(profileHoverTimer);
+        profileHoverTimer = setTimeout(() => showChildProfiles(row, item, false), expandedProfile ? 220 : 100);
+      };
+      row.onmouseleave = () => clearTimeout(profileHoverTimer);
+    }
+    list.append(row);
+  }
+  const add = button('添加' + level, () => editProfile(panel, parent), 'profile-add');
+  add.id = parent ? 'add-subprofile' : 'add-profile';
+  const toolbar = document.createElement('div');
+  toolbar.className = 'profile-toolbar';
+  toolbar.append(add);
+  if (items.length > 1) enableProfileReorder(list, items);
+  panel.replaceChildren(list, toolbar);
+}
+
+function focusProfileOption(panel) {
+  const current = panel.querySelector('[aria-checked="true"], .profile-current-parent .profile-option');
+  (current || panel.querySelector('.profile-option, .profile-add')).focus();
+}
+
+function positionProfileMenu() {
+  const anchor = profileButton.getBoundingClientRect();
+  // 先为右栏留出空间，展开时父项仍在原来的指针位置。
+  const maxLeft = innerWidth - 2 * rootPanel.offsetWidth - 10;
+  profileMenu.style.left = Math.max(8, Math.min(anchor.left, maxLeft)) + 'px';
+  profileMenu.style.top = (anchor.bottom + 6) + 'px';
+}
+
+function openProfileMenu() {
+  if (!ready) return;
+  stopRecording();
+  renderProfilePanel(rootPanel);
+  profileMenu.showPopover();
+  profileButton.setAttribute('aria-expanded', 'true');
+  positionProfileMenu();
+  focusProfileOption(rootPanel);
+}
+
+profileButton.onclick = () => {
+  if (profileMenu.matches(':popover-open')) closeProfileMenu();
+  else openProfileMenu();
+};
+profileButton.onkeydown = event => {
+  if (event.key === 'ArrowDown' && !profileMenu.matches(':popover-open')) {
+    event.preventDefault();
+    openProfileMenu();
+  }
+};
+profileMenu.onmouseenter = () => clearTimeout(profileHoverTimer);
+profileMenu.onmouseleave = () => {
+  clearTimeout(profileHoverTimer);
+  if (!expandedProfile || rootPanel.inert || cancelProfileDrag) return;
+  profileHoverTimer = setTimeout(hideChildProfiles, 280);
+};
+profileMenu.onkeydown = event => {
+  if (cancelProfileDrag) {
+    if (event.key === 'Escape') cancelProfileDrag();
+    event.preventDefault();
+    return;
+  }
+  if (event.isComposing || event.defaultPrevented || event.target.closest('form')) return;
+  clearTimeout(profileHoverTimer);
+  const panel = event.target.closest('.profile-panel');
+  const row = event.target.closest('.profile-option-row');
+  if (event.key === 'Escape' || (event.key === 'ArrowLeft' && expandedProfile)) {
+    if (expandedProfile) {
+      hideChildProfiles();
+    } else {
+      closeProfileMenu();
+      profileButton.focus();
+    }
+  } else if (event.key === 'ArrowRight' && row && panel === rootPanel) {
+    row.querySelector('.profile-expand').click();
+  } else if (event.key === 'F2' && row && !webExperience) {
+    row.querySelector('.profile-edit').click();
+  } else if (['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+    if (panel === rootPanel) hideChildProfiles();
+    const choices = Array.from(panel.querySelectorAll('.profile-option, .profile-add'));
+    const index = choices.indexOf(row?.querySelector('.profile-option') || event.target);
+    let next = index + (event.key === 'ArrowDown' ? 1 : -1);
+    if (event.key === 'Home') next = 0;
+    if (event.key === 'End') next = choices.length - 1;
+    choices[(next + choices.length) % choices.length].focus();
+  } else return;
+  event.preventDefault();
+};
+document.addEventListener('pointerdown', event => {
+  if (!profileMenu.matches(':popover-open') || event.target.closest('.profile-picker, dialog')) return;
+  closeProfileMenu();
+});
+profileMenu.addEventListener('focusout', event => {
+  if (!event.relatedTarget || event.relatedTarget.closest('.profile-picker, dialog')) return;
+  closeProfileMenu();
+});
+window.addEventListener('resize', () => {
+  if (profileMenu.matches(':popover-open')) positionProfileMenu();
+});
+window.addEventListener('scroll', () => {
+  if (profileMenu.matches(':popover-open')) positionProfileMenu();
+});
+
 function renderList(){
  $('restore-mouse-sample').hidden = !canRestoreMouseSample || hasMousePathSample();
- $('profile-label').textContent=profile().name;const menuItems=profiles.map(p=>{const row=document.createElement('div');row.className='profile-option-row';row.setAttribute('role','none');const item=button(p.name,()=>selectProfile(p.id),'profile-option');item.setAttribute('role','menuitemradio');item.setAttribute('aria-checked',String(p.id===selectedProfile));const remove=button('×',e=>{e.stopPropagation();deleteProfile(p.id);},'profile-remove');remove.setAttribute('role','menuitem');remove.setAttribute('aria-label','删除配置 '+p.name);remove.title='删除配置 '+p.name;row.append(item,remove);return row;});if(profileMenuAction)menuItems.push(profileMenuEditor());else{
- const actions=document.createElement('div');actions.className='profile-menu-actions';
- const profileActions = [['add-profile','＋ 添加配置',addProfile,'profile-add']];
- if (!webExperience) profileActions.push(['rename-profile','重命名当前配置',renameProfile,'']);
- for(const [id,label,action,cls] of profileActions){const item=button(label,e=>{e.stopPropagation();action();},'profile-option '+cls);item.id=id;item.setAttribute('role','menuitem');actions.append(item);}
- menuItems.push(actions);
- }$('profile-menu').replaceChildren(...menuItems);$('profile-program').textContent=profile().program?(profile().programTitle?profile().programTitle+' · ':'')+profile().program:'未指定 · 全局生效';$('profile-program').title=profile().program?'点击更换当前配置的生效程序':'点击为当前配置选择生效程序';
+ renderProfileLabel();
+ $('profile-program').textContent=profile().program?(profile().programTitle?profile().programTitle+' · ':'')+profile().program:'未指定 · 全局生效';$('profile-program').title=profile().program?'点击更换当前配置的生效程序':'点击为当前配置选择生效程序';
  $('macro-count').textContent=profile().macros.length;$('macro-list').classList.toggle('compact-list',!showMacroNames);
  $('macro-list').replaceChildren(...profile().macros.map(m=>{const item=document.createElement('div');item.className=showMacroNames?'macro-item':'macro-item compact';item.setAttribute('aria-current',String(m.id===selectedMacro));const select=()=>{stopRecording();selectedMacro=m.id;render();};item.onclick=select;const label=document.createElement('span');label.className='label';if(showMacroNames && webExperience){
  const name=document.createElement('span');
@@ -327,27 +835,56 @@ function setExecutionCount(m, count) {
 function behaviorOption(m) {
   return m.behavior === 'hold' ? 'once' : m.behavior;
 }
-const behaviorButtons = [...document.querySelectorAll('[data-behavior]')];
 const repeatCountInput = $('hold-repeat-count');
 const comboTriggerMode = $('combo-trigger-mode');
+const pendingTriggers = new Set();
 function updateComboMode(m) {
-  comboTriggerMode.hidden = behaviorOption(m) !== 'once';
-  comboTriggerMode.value = m.stopOnRelease ? 'hold' : 'toggle';
+  const mode = m.stopOnRelease ? 'hold' : m.triggerOnRelease ? 'up' : 'toggle';
+  const latch = m.behavior === 'latch';
+  comboTriggerMode.value = latch || holdsLastUntilStopped(m) ? 'latch' : mode;
+  comboTriggerMode.hidden = m.behavior === 'repeat';
   $('combo-help').hidden = comboTriggerMode.hidden;
+  $('behavior').hidden = comboTriggerMode.hidden || latch;
 }
 comboTriggerMode.onchange = () => {
   const m = macro();
-  stopTestRepeat();
-  m.stopOnRelease = comboTriggerMode.value === 'hold';
-  updateComboMode(m);
-  queueSave();
+  const mode = comboTriggerMode.value;
+  const last = m.steps.at(-1);
+  if (mode === 'latch') {
+    if (m.recording || usesPlayback(m)) {
+      m.repeatCount = executionCount(m);
+      m.behavior = 'latch';
+      m.triggerOnRelease = false;
+      m.stopOnRelease = false;
+    } else {
+      if (!last || isWheelStep(last)) {
+        updateComboMode(m);
+        toast(last ? '滚轮滚动无法持续按住，请更换末键。' : '请先添加按键。');
+        return;
+      }
+      last.hold = 0;
+      setExecutionCount(m, 1);
+    }
+  } else {
+    if (m.behavior === 'latch') setExecutionCount(m, m.repeatCount ?? 1);
+    if (holdsLastUntilStopped(m)) last.hold = newKeyTiming(m).hold;
+    m.stopOnRelease = mode === 'hold';
+    m.triggerOnRelease = mode === 'up';
+  }
+  render();
 };
 function updateExecutionUnit() {
-  $('execution-unit').hidden = repeatCountInput.valueAsNumber === 0;
+  $('execution-unit').hidden = repeatCountInput.disabled || repeatCountInput.valueAsNumber === 0;
 }
 const executionHint = $('execution-hint');
-repeatCountInput.onpointerenter = () => { executionHint.hidden = false; };
-repeatCountInput.onpointerleave = () => { executionHint.hidden = true; };
+const defaultExecutionHint = executionHint.textContent;
+const lockedCount = $('locked-count');
+for (const control of [repeatCountInput, lockedCount]) {
+  control.onpointerenter = () => { executionHint.hidden = false; };
+  control.onpointerleave = () => { executionHint.hidden = true; };
+}
+lockedCount.onfocus = () => { executionHint.hidden = false; };
+lockedCount.onblur = () => { executionHint.hidden = true; };
 repeatCountInput.onfocus = () => {
   repeatCountInput.select();
   executionHint.hidden = false;
@@ -383,15 +920,8 @@ repeatCountInput.onkeydown = event => {
 function render(){stopTestRepeat();reconcileNewMacro();renderList();const m=macro();$('editor').hidden=!m;$('empty').hidden=!!m;
  recorder.renderPage(m);
  if(!m){queueSave();return;}
- $('hold-repeat-settings').hidden = behaviorOption(m) !== 'once';
- updateComboMode(m);
- repeatCountInput.value = executionCount(m);
- updateExecutionUnit();
- repeatCountInput.removeAttribute('aria-invalid');
- const repeat=m.behavior==='repeat';showTriggerKey(m.trigger);$('trigger').hidden=repeat;$('repeat-source').hidden=!repeat;$('trigger-label').textContent=repeat?'连发方式':'触发按键';$('trigger-label').htmlFor=repeat?'behavior':'trigger';$('sequence-label').textContent=repeat?'添加连发键':'添加按键';$('sequence').placeholder=repeat?'按下要连发的按键':'按下要添加的按键';clearPendingKeys();$('macro-enabled').checked=m.enabled!==false;renderSequenceKeys();
- for (const option of behaviorButtons) {
-   option.setAttribute('aria-pressed', String(option.dataset.behavior === behaviorOption(m)));
- }
+ pendingTriggers.clear();
+ const repeat=m.behavior==='repeat';showTriggerKey(m.trigger);$('trigger').hidden=repeat;$('repeat-source').hidden=!repeat;$('trigger-label').textContent=repeat?'连发方式':'触发按键';$('trigger-label').htmlFor=repeat?'repeat-source':'trigger';$('sequence-label').textContent=repeat?'添加连发键':'添加按键';$('sequence').placeholder=repeat?'按下要连发的按键':'按下要添加的按键';clearPendingKeys();$('macro-enabled').checked=m.enabled!==false;renderSequenceKeys();
  $('form-error').textContent='';queueSave();
 }
 const testKeyLabels = [];
@@ -412,11 +942,9 @@ function clearTestKeys() {
  testKeyLabels.length = 0;
  renderTestKeys();
 }
-const mouseMenu = $('add-mouse');
-const mouseKeys = new Set([...mouseMenu.options].slice(1).map(option => option.value));
 const isWheelStep = step => step?.key === '滚轮向上' || step?.key === '滚轮向下';
-function holdsLastUntilStopped(m) {
-  return behaviorOption(m) === 'once' && !m.recording && !usesPlayback(m) &&
+function holdsLastUntilStopped(m, owner) {
+  return behaviorOption(m) === 'once' && !m.recording && !usesPlayback(m, owner) &&
     !isWheelStep(m.steps.at(-1)) && m.steps.at(-1)?.hold === 0;
 }
 function runCurrentTest() {
@@ -427,7 +955,7 @@ function runCurrentTest() {
     const key = m.trigger ? m.behavior + ':' + m.trigger.toLowerCase() : 'button';
     $('test-output').focus();
     if (activeTest?.key === key) stopTestRepeat();
-    else if (holdsLastUntilStopped(m)) startTestHoldLast(key, m.steps, m);
+    else if (holdsLastUntilStopped(m)) startTestHoldLast(key, m.steps, {...m, stopOnRelease:false});
     else startUnlimitedPreview(m, key);
     return;
   }
@@ -537,11 +1065,40 @@ function newKeyTiming(m) {
     gap: Number.isInteger(m.gap) && m.gap >= 0 && m.gap <= 60000 ? m.gap : defaultGap
   };
 }
-function normalizeStepHolds(m) {
+function firesOnRelease(m) {
+  return behaviorOption(m) === 'once' && m.triggerOnRelease && !m.stopOnRelease;
+}
+function normalizeStepHolds(m, owner) {
   const fallback = newKeyTiming(m).hold;
   m.steps?.forEach((step, index) => {
     if (step.hold === 0 && !canHoldIndefinitely(m, index)) step.hold = fallback;
   });
+  if (holdsLastUntilStopped(m, owner)) {
+    // 菜单选择、手填 0 和旧配置统一为按下开始、松开释放。
+    m.triggerOnRelease = false;
+    m.stopOnRelease = true;
+    setExecutionCount(m, 1);
+  } else if (firesOnRelease(m)) {
+    setExecutionCount(m, 1);
+  }
+}
+function refreshExecutionCount(m) {
+  updateComboMode(m);
+  const locked = firesOnRelease(m) || holdsLastUntilStopped(m);
+  $('time-loop-gap').closest('label').hidden = !!m.recording && firesOnRelease(m);
+  repeatCountInput.disabled = locked;
+  repeatCountInput.hidden = locked;
+  lockedCount.hidden = !locked;
+  executionHint.hidden = true;
+  executionHint.textContent = defaultExecutionHint;
+  if (firesOnRelease(m)) {
+    executionHint.textContent = '松开触发键只执行一次。选择「开关」或「按下」可设置次数。';
+  } else if (locked) {
+    executionHint.textContent = '末键按住时间为 0，连招只执行一次。将末键按住时间改为正数即可调整次数。';
+  }
+  repeatCountInput.value = executionCount(m);
+  updateExecutionUnit();
+  repeatCountInput.removeAttribute('aria-invalid');
 }
 function renderBasicSteps(){const target=$('sequence-keys'),m=macro(),repeat=m.behavior==='repeat',steps=m.steps,nodes=[];target.classList.toggle('repeat-keys',repeat);
  const timing = (step, property, label, min, inputClass) => {
@@ -558,6 +1115,10 @@ function renderBasicSteps(){const target=$('sequence-keys'),m=macro(),repeat=m.b
    input.onchange = () => {
      if (!validateNumber(input)) return;
      step[property] = input.valueAsNumber;
+     if (property === 'hold' && step === m.steps.at(-1)) {
+       normalizeStepHolds(m);
+       refreshExecutionCount(m);
+     }
      queueSave();
    };
    input.onblur = () => restoreTiming(input, step[property]);
@@ -568,7 +1129,7 @@ function renderBasicSteps(){const target=$('sequence-keys'),m=macro(),repeat=m.b
  };
  steps.forEach((step,index)=>{const label=sequenceKeyLabel(step.key),segment=document.createElement('span'),group=document.createElement('span'),key=button(label,()=>startRecording('sequence-edit',index),'sequence-key'),remove=button('×',e=>{e.stopPropagation();stopRecording();macro().steps.splice(index,1);syncText();},'sequence-key-remove'),hold=timing(step,'hold','按住',canHoldIndefinitely(m,index)?0:1,'sequence-hold-input');segment.className='sequence-step';group.className='sequence-key-group';key.id='sequence-key-'+index;
   const last = index === steps.length - 1;
-  const loopGap = last && behaviorOption(m) === 'once';
+  const loopGap = last && behaviorOption(m) === 'once' && !firesOnRelease(m);
   const gapLabel = loopGap ? '循环间隔' : '间隔';
   const showGap = repeat || !last || loopGap;
   const gapText = showGap ? `，${repeat ? '连发间隔' : gapLabel} ${step.gap} 毫秒` : '';
@@ -587,7 +1148,19 @@ function renderBasicSteps(){const target=$('sequence-keys'),m=macro(),repeat=m.b
     group.append(timing(step, 'gap', '间隔', 0, 'sequence-repeat-gap-input'));
   } else if (showGap) {
     const gap = timing(step, 'gap', gapLabel, 0, 'sequence-gap-input');
-    if (loopGap) gap.title = '循环间隔：松开末键后等待的毫秒数，仅在还有下一轮时生效';
+    if (loopGap) {
+      gap.title = '循环间隔：松开末键后等待的毫秒数，仅在还有下一轮时生效';
+      const refreshLoopGap = () => {
+        gap.hidden = holdsLastUntilStopped(m);
+        if (!isWheelStep(step)) {
+          const description = gap.hidden ? '' : `，循环间隔 ${step.gap} 毫秒`;
+          key.setAttribute('aria-label', `修改第 ${index+1} 个按键 ${label}，按住 ${step.hold} 毫秒${description}`);
+        }
+      };
+      hold.addEventListener('change', refreshLoopGap);
+      gap.addEventListener('change', refreshLoopGap);
+      refreshLoopGap();
+    }
     segment.append(gap);
   }
   nodes.push(segment);
@@ -596,8 +1169,8 @@ function renderStandardSequence(){renderBasicSteps();const m=macro();if(m?.behav
 function renderSequenceKeys() {
   const m = macro(), custom = usesPlayback(m);
   normalizeStepHolds(m);
+  refreshExecutionCount(m);
   const recorded = !!m.recording;
-  mouseMenu.title = m.behavior === 'repeat' ? '添加后按住对应鼠标键连发，松开停止' : '在光标当前位置执行鼠标动作';
   $('test-output').placeholder = m.behavior === 'repeat' ? '在此按住已添加的键盘键或鼠标键测试' : '按键或按触发键测试';
   const entry = $('sequence').closest('.sequence-entry');
   entry.hidden = recorded || !!custom;
@@ -610,9 +1183,6 @@ function renderSequenceKeys() {
   const target = $('sequence-keys');
   target.hidden = recorded;
   $('behavior').classList.toggle('recorded', recorded);
-  for (const option of document.querySelectorAll('[data-behavior="repeat"]')) {
-    option.hidden = recorded;
-  }
   if (recorded) return;
   if (custom) {
     const label = document.createElement('span');
@@ -663,14 +1233,47 @@ function clearPendingKeys() {
  pendingKeys.length = 0;
  renderPendingKeys();
 }
-mouseMenu.onchange = () => {
- const key = mouseMenu.value;
- mouseMenu.value = '';
- if (!mouseKeys.has(key)) return;
- pendingKeys.push(key);
- appendSequence();
- $('sequence').focus();
-};
+const mouseButtonNames = ['鼠标左键', '鼠标中键', '鼠标右键', '鼠标侧键 1', '鼠标侧键 2'];
+const mouseKeyMenu = document.createElement('div');
+mouseKeyMenu.id = 'mouse-key-menu';
+mouseKeyMenu.popover = 'auto';
+mouseKeyMenu.setAttribute('role', 'menu');
+mouseKeyMenu.setAttribute('aria-label', '鼠标按键');
+document.body.append(mouseKeyMenu);
+for (const field of [$('sequence'), $('trigger')]) {
+  field.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    const item = macro();
+    if (!ready || !item) return;
+    stopRecording();
+    const choices = mouseButtonNames.map(key => {
+      const choice = button(key, () => {
+        mouseKeyMenu.hidePopover();
+        if (macro() !== item) return;
+        if (field.id === 'sequence') {
+          pendingKeys.push(key);
+          appendSequence();
+          field.focus();
+        } else {
+          item.trigger = key;
+          render();
+          field.focus();
+          stopRecording();
+        }
+      });
+      choice.setAttribute('role', 'menuitem');
+      return choice;
+    });
+    mouseKeyMenu.replaceChildren(...choices);
+    mouseKeyMenu.showPopover();
+    const rect = field.getBoundingClientRect();
+    const x = event.clientX || rect.left;
+    const y = event.clientY || rect.bottom;
+    mouseKeyMenu.style.left = Math.max(0, Math.min(x, innerWidth - mouseKeyMenu.offsetWidth)) + 'px';
+    mouseKeyMenu.style.top = Math.max(0, Math.min(y, innerHeight - mouseKeyMenu.offsetHeight)) + 'px';
+    choices[0].focus();
+  });
+}
 function appendSequence() {
  if (!pendingKeys.length) return;
  const m = macro();
@@ -726,7 +1329,30 @@ const pasteMacroButton = button('粘贴', () => {
   macroList.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest'});
   toast('已粘贴宏');
 });
-macroContextMenu.append(copyMacroButton, pasteMacroButton);
+function macroAction(label, delta) {
+  return button(label, () => {
+    macroContextMenu.hidePopover();
+    const macros = profile().macros;
+    const index = macros.indexOf(contextMacro);
+    const target = index + delta;
+    if (index < 0 || !macros[target]) return;
+    if (delta) {
+      [macros[index], macros[target]] = [macros[target], macros[index]];
+    } else {
+      contextMacro.enabled = contextMacro.enabled === false;
+      if (contextMacro.id === selectedMacro) $('macro-enabled').checked = contextMacro.enabled;
+      toast(contextMacro.enabled ? '已开启该宏' : '已关闭该宏');
+    }
+    renderList();
+    queueSave();
+    macroList.children[target]?.scrollIntoView({block:'nearest'});
+  });
+}
+let contextMacro;
+const toggleMacro = macroAction('开启宏', 0);
+const moveUp = macroAction('上移', -1);
+const moveDown = macroAction('下移', 1);
+macroContextMenu.append(toggleMacro, moveUp, moveDown, copyMacroButton, pasteMacroButton);
 document.body.append(macroContextMenu);
 
 macroList.closest('aside').addEventListener('contextmenu', event => {
@@ -736,6 +1362,12 @@ macroList.closest('aside').addEventListener('contextmenu', event => {
   event.preventDefault();
   const index = Array.prototype.indexOf.call(macroList.children, row);
   const source = profile().macros[index];
+  contextMacro = source;
+  toggleMacro.hidden = moveUp.hidden = moveDown.hidden = !source;
+  toggleMacro.textContent = source?.enabled === false ? '开启宏' : '关闭宏';
+  toggleMacro.disabled = !source || isNewEmptyMacro(source);
+  moveUp.disabled = index <= 0;
+  moveDown.disabled = !source || index === profile().macros.length - 1;
   copyMacroButton.disabled = !source || isNewEmptyMacro(source);
   pasteMacroButton.disabled = !copiedMacro;
   copyMacroButton.onclick = () => {
@@ -754,7 +1386,8 @@ macroList.closest('aside').addEventListener('contextmenu', event => {
   macroContextMenu.querySelector('button:enabled')?.focus({preventScroll:true});
 });
 
-function addMacro(recorded = false) {
+function addMacro(kind = 'manual') {
+  const recorded = kind === 'recorded';
   if (!ready) return;
   closeAddMacroMenu();
   stopRecording();
@@ -762,7 +1395,8 @@ function addMacro(recorded = false) {
   const owner = profile();
   if (owner.macros.length >= 1000) return toast('当前配置的宏数量已达上限。');
   closeProfileMenu();
-  const item = makeMacro(nextMacroName(recorded ? '录制宏 ' : '新建宏 '));
+  const item = makeMacro(nextMacroName(({manual:'新建宏 ', repeat:'连发宏 ', recorded:'录制宏 '})[kind]));
+  if (kind === 'repeat') item.behavior = 'repeat';
   if (recorded) item.recording = {keyboard:true, mouse:true, events:[]};
   newMacroDraft = {owner, item, previousId:selectedMacro};
   owner.macros.push(item);
@@ -908,26 +1542,8 @@ document.addEventListener('keyup', event => {
   finishKeyRecording(parts.at(-1), parts.slice(0, -1));
 }, true);
 window.addEventListener('blur',()=>{if(recording)stopRecording();});
-function closeProfileMenu(){$('profile-menu').hidden=true;$('profile-toggle').setAttribute('aria-expanded','false');profileMenuAction=null;}
-function selectProfile(id){stopRecording();selectedProfile=id;selectedMacro=profile().macros[0]?.id;closeProfileMenu();render();if(!macro())queueSave();}
-function editProfileInMenu(action){profileMenuAction=action;$('profile-menu').hidden=false;$('profile-toggle').setAttribute('aria-expanded','true');renderList();}
-function addProfile() {
-  if (!webExperience) return editProfileInMenu('add');
-  const id = nextId++;
-  profiles.push({id, name:'配置 ' + id, program:'', macros:[]});
-  selectProfile(id);
-}
-function closeInlineRename(){$('profile-rename-form').hidden=true;$('profile-current').hidden=false;}
-function renameProfile(){closeProfileMenu();$('profile-current').hidden=true;$('profile-rename-form').hidden=false;$('profile-rename-input').value=profile().name;$('profile-rename-input').focus();$('profile-rename-input').select();}
-function deleteProfile(id=selectedProfile){const target=profiles.find(p=>p.id===id);if(!target)return;closeInlineRename();closeProfileMenu();if(profiles.length===1){toast('至少保留一个配置。');return;}showConfirm('删除配置“'+target.name+'”？',()=>{const index=profiles.findIndex(p=>p.id===id);if(index<0||profiles.length===1)return;profiles.splice(index,1);if(selectedProfile===id){selectedProfile=profiles[0].id;selectedMacro=profile().macros[0]?.id;}render();});}
-$('profile-toggle').onclick=()=>{const opening=$('profile-menu').hidden;if(!opening)profileMenuAction=null;$('profile-menu').hidden=!opening;$('profile-toggle').setAttribute('aria-expanded',String(opening));if(opening){renderList();$('profile-menu').querySelector('[aria-checked="true"]')?.focus();}};
-$('profile').onclick=()=>$('profile-toggle').click();
-document.addEventListener('click',e=>{if(!e.target.closest('.profile-picker'))closeProfileMenu();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('profile-menu').hidden){e.preventDefault();closeProfileMenu();$('profile').focus();}});
-$('profile-rename-form').onsubmit=e=>{e.preventDefault();const name=$('profile-rename-input').value.trim();if(!name){$('profile-rename-input').focus();return;}profile().name=name;closeInlineRename();renderList();queueSave();$('profile').focus();};
-$('profile-rename-input').onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();closeInlineRename();$('profile').focus();}};
 const addMacroMenu = $('add-macro-menu');
-const addMacroChoices = [$('add-manual-macro'), $('add-recorded-macro')];
+const addMacroChoices = Array.from(addMacroMenu.querySelectorAll('[role=menuitem]'));
 let addMacroAnchor = null;
 function closeAddMacroMenu(restoreFocus = false) {
   if (!addMacroAnchor) return;
@@ -961,18 +1577,22 @@ for (const opener of [$('add-macro'), $('empty-add')]) {
   };
   opener.oncontextmenu = event => {
     event.preventDefault();
-    addMacro(true);
+    addMacro('recorded');
   };
 }
-addMacroChoices[0].onclick = () => addMacro();
-addMacroChoices[1].onclick = () => addMacro(true);
+$('add-manual-macro').onclick = () => addMacro();
+$('add-repeat-macro').onclick = () => addMacro('repeat');
+$('add-recorded-macro').onclick = () => addMacro('recorded');
 addMacroMenu.onkeydown = event => {
   if (event.key === 'Escape') {
     event.preventDefault();
     closeAddMacroMenu(true);
   } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
     event.preventDefault();
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : Number(event.target === addMacroChoices[0]);
+    const count = addMacroChoices.length;
+    const current = addMacroChoices.indexOf(event.target);
+    const direction = event.key === 'ArrowDown' ? 1 : -1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (current + direction + count) % count;
     addMacroChoices[next].focus();
   }
 };
@@ -1008,37 +1628,6 @@ $('profile-program').onclick=openProgramPicker;$('program-refresh').onclick=load
 $('trigger').onfocus=()=>startRecording('trigger');
 $('trigger').onblur=()=>{if(recording?.type==='trigger')stopRecording();};
 $('trigger').onclick=()=>{if(!recording)startRecording('trigger');};
-for (const option of behaviorButtons) {
-  option.onclick = () => {
-    const m = macro();
-    const mode = option.dataset.behavior;
-    if (mode === behaviorOption(m)) return;
-    if (mode === 'repeat' && m.steps.some(isWheelStep)) {
-      toast('滚轮滚动无法按住连发，按下滚轮请选「鼠标中键」。');
-      return;
-    }
-    if (mode === 'once') {
-      setExecutionCount(m, m.repeatCount ?? 1);
-    } else {
-      if (behaviorOption(m) === 'once') m.repeatCount = executionCount(m);
-      m.behavior = mode;
-    }
-    render();
-  };
-}
-$('behavior').addEventListener('keydown', event => {
-  if (event.target === repeatCountInput || event.target === comboTriggerMode || event.altKey || event.ctrlKey || event.metaKey) return;
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const choices = behaviorButtons.filter(button => !button.hidden);
-  const index = choices.indexOf(event.target);
-  const direction = event.key === 'ArrowRight' ? 1 : -1;
-  let next = (index + direction + choices.length) % choices.length;
-  if (event.key === 'Home') next = 0;
-  if (event.key === 'End') next = choices.length - 1;
-  choices[next].click();
-  choices[next].focus();
-});
 $('macro-enabled').onchange=e=>{const m=macro();if(!m)return;m.enabled=e.target.checked;render();toast(m.enabled?'当前宏已启用。':'当前宏已停用，仍可在下方测试。');};
 $('enable-macros').onchange=e=>{if(!desktopBridge){e.target.checked=macroEnabled;toast('全局宏只能在桌面软件中启用。');return;}macroEnabled=e.target.checked;queueSave();toast(macroEnabled?'正在启用全局宏…':'宏已关闭。');};
 function encodeCapturedKey(key) {
@@ -1071,7 +1660,6 @@ $('sequence').onpaste = event => event.preventDefault();
 $('sequence').ondrop = event => event.preventDefault();
 $('add-sequence').onclick = appendSequence;
 
-const mouseButtonNames = ['鼠标左键', '鼠标中键', '鼠标右键', '鼠标侧键 1', '鼠标侧键 2'];
 function mouseRepeatStep(button) {
   const m = macro();
   if (m?.behavior !== 'repeat') return;
@@ -1080,12 +1668,16 @@ function mouseRepeatStep(button) {
 const testOutput = $('test-output');
 testOutput.addEventListener('pointerdown', event => {
   const step = mouseRepeatStep(event.button);
-  if (event.pointerType !== 'mouse' || !step) return;
+  const key = mouseButtonNames[event.button];
+  const item = macro();
+  const trigger = key && item?.behavior !== 'repeat' && item?.trigger === key;
+  if (event.pointerType !== 'mouse' || (!step && !trigger)) return;
   event.preventDefault();
   testOutput.focus({preventScroll:true});
   testOutput.setPointerCapture(event.pointerId);
-  startTestRepeat('repeat:' + step.key, [step], 0, macro().steps.indexOf(step));
-  activeTest.mouseButton = event.button;
+  if (step) startTestRepeat('repeat:' + step.key, [step], 0, item.steps.indexOf(step));
+  else pressTrigger(item, key, key);
+  if (step || activeTest?.triggerKey === key) activeTest.mouseButton = event.button;
 });
 function stopMouseTest() {
   if (activeTest?.mouseButton !== undefined) stopTestRepeat();
@@ -1095,14 +1687,27 @@ testOutput.addEventListener('pointermove', event => {
   if (activeTest?.mouseButton === event.button && !(event.buttons & [1, 4, 2, 8, 16][event.button]))
     stopMouseTest();
 });
-testOutput.addEventListener('pointerup', stopMouseTest);
+testOutput.addEventListener('pointerup', event => {
+  releaseTrigger(mouseButtonNames[event.button]);
+  stopMouseTest();
+});
+testOutput.addEventListener('lostpointercapture', () => {
+  for (const key of mouseButtonNames) pendingTriggers.delete(key);
+});
 testOutput.addEventListener('pointercancel', stopMouseTest);
 testOutput.addEventListener('lostpointercapture', stopMouseTest);
 window.addEventListener('blur', stopMouseTest);
 for (const type of ['contextmenu', 'auxclick']) {
   testOutput.addEventListener(type, event => {
-    if (mouseRepeatStep(event.button)) event.preventDefault();
+    if (mouseRepeatStep(event.button) || macro()?.trigger === mouseButtonNames[event.button]) event.preventDefault();
   });
+}
+function pressTrigger(m, source, physical) {
+  if (firesOnRelease(m)) pendingTriggers.add(source);
+  else previewTrigger(m, source, physical);
+}
+function releaseTrigger(source) {
+  if (pendingTriggers.delete(source)) previewTrigger(macro(), source, macro().trigger);
 }
 function previewTrigger(m, pressed, physical) {
   const key = m.behavior + ':' + m.trigger.toLowerCase();
@@ -1137,19 +1742,22 @@ $('test-output').onkeydown = event => {
    startTestRepeat('repeat:'+pressed, [{...step, key:physical}], 0, m.steps.indexOf(step));
  } else if (trigger) {
    if (event.repeat) return;
-   previewTrigger(m, pressed, physical);
+   pressTrigger(m, pressed, physical);
  } else if (!webExperience || pressed === 'backspace' || pressed === 'delete') {
    captureTestKey(event, physical);
  }
 };
 window.addEventListener('blur', () => {
+ pendingTriggers.clear();
  if (activeTest?.triggerKey) stopTestRepeat();
 });
 $('test-output').onkeyup = event => {
  const pressed = physicalKeyName(event).toLowerCase();
+ releaseTrigger(pressed);
  if (activeTest?.triggerKey === pressed || activeTest?.key === 'repeat:' + pressed) stopTestRepeat();
 };
 $('test-output').addEventListener('blur', event => {
+  pendingTriggers.clear();
   if (event.relatedTarget !== $('loop-notice-action')) stopTestRepeat();
 });
 $('loop-notice-action').onclick = () => {
@@ -1165,9 +1773,11 @@ function installTriggerSimulator(button) {
     if (held !== null || !m?.recording || !m.trigger || button.hidden) return;
     held = id;
     button.classList.add('simulated-key-down');
-    previewTrigger(m, source, m.trigger);
+    pressTrigger(m, source, m.trigger);
   }
-  function release() {
+  function release(event) {
+    if (event.type === 'pointerup' || event.type === 'keyup') releaseTrigger(source);
+    else pendingTriggers.delete(source);
     held = null;
     button.classList.remove('simulated-key-down');
     if (activeTest?.triggerKey === source) stopTestRepeat();
@@ -1179,7 +1789,7 @@ function installTriggerSimulator(button) {
   };
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     button.addEventListener(type, event => {
-      if (held === event.pointerId) release();
+      if (held === event.pointerId) release(event);
     });
   }
   button.onkeydown = event => {
@@ -1188,7 +1798,7 @@ function installTriggerSimulator(button) {
     if (!event.repeat) press(event.key);
   };
   button.onkeyup = event => {
-    if (held === event.key) release();
+    if (held === event.key) release(event);
   };
   button.onblur = release;
   window.addEventListener('blur', release);

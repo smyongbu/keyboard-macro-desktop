@@ -82,12 +82,13 @@ private:
     }
     Profile profile;
     std::set<unsigned> pressed;
+    std::set<std::string> pendingReleases;
     std::map<std::string,std::shared_ptr<Job>> jobs;
     std::timed_mutex sequence;
     HHOOK hook = nullptr;
     HHOOK mouseHook = nullptr;
     HWND owner = nullptr;
-    std::set<unsigned> repeatButtons;
+    std::set<unsigned> mouseBindings;
     bool enabled = false, test;
     Emit emit;
     EmitMouse emitMouse;
@@ -127,26 +128,31 @@ private:
         return CallNextHookEx(nullptr, code, message, param);
     }
     void UpdateMouseHook() {
-        repeatButtons.clear();
+        mouseBindings.clear();
         for (const auto& macro : profile.macros) {
-            if (!macro.enabled || macro.behavior != "repeat") continue;
+            if (!macro.enabled) continue;
+            if (macro.behavior != "repeat") {
+                if (macro.triggerKey >= MouseStepBase && macro.triggerKey < WheelUpStep)
+                    mouseBindings.insert(macro.triggerKey);
+                continue;
+            }
             for (const auto& step : macro.steps) {
                 if (step.keys.size() == 1 && step.keys.front() >= MouseStepBase && step.keys.front() < WheelUpStep)
-                    repeatButtons.insert(step.keys.front());
+                    mouseBindings.insert(step.keys.front());
             }
         }
-        if (repeatButtons.empty()) {
+        if (mouseBindings.empty()) {
             pressed.erase(pressed.lower_bound(MouseStepBase), pressed.end());
         }
-        if (repeatButtons.empty() && mouseHook) {
+        if (mouseBindings.empty() && mouseHook) {
             UnhookWindowsHookEx(mouseHook);
             mouseHook = nullptr;
         }
-        if (!test && !repeatButtons.empty() && !mouseHook) {
+        if (!test && !mouseBindings.empty() && !mouseHook) {
             mouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
             if (!mouseHook) {
                 Disable();
-                throw std::runtime_error("无法安装鼠标连发监听");
+                throw std::runtime_error("无法安装鼠标按键监听");
             }
         }
     }
@@ -482,6 +488,12 @@ public:
     }
     void OnStatus(std::function<void(bool,const std::string&)> callback) { status=std::move(callback); }
     void Apply(bool active, Profile next, InputMethod method = InputMethod::KeybdEvent) {
+        for (auto& macro : next.macros) {
+            if (HoldsLastUntilStopped(macro)) {
+                macro.triggerOnRelease = false;
+                macro.stopOnRelease = true;
+            }
+        }
         const bool processingChanged = method != inputMethod;
         inputMethod = method;
         bool changed = _wcsicmp(profile.program.c_str(),next.program.c_str()) != 0;
@@ -494,7 +506,7 @@ public:
                 const auto old = std::find_if(profile.macros.begin(), profile.macros.end(), sameId);
                 if (old == profile.macros.end() || old->behavior != updated->behavior ||
                     old->repeatCount != updated->repeatCount || old->stopOnRelease != updated->stopOnRelease ||
-                    old->trigger != updated->trigger) return false;
+                    old->triggerOnRelease != updated->triggerOnRelease || old->trigger != updated->trigger) return false;
                 if (old->behavior == "repeat") {
                     return std::equal(old->steps.begin(), old->steps.end(), updated->steps.begin(), updated->steps.end(),
                         [](const Step& a, const Step& b) {
@@ -510,6 +522,7 @@ public:
                 if (processingChanged || !enabledMacro(job->macroId)) SetEvent(job->cancellation);
             }
         }
+        pendingReleases.clear();
         profile=std::move(next);
         if (enabled && active) UpdateMouseHook();
         else SetEnabled(active);
@@ -529,6 +542,7 @@ public:
         if(status) status(true,"宏已启用。");
     }
     void CancelAll() {
+        pendingReleases.clear();
         for(auto& [id,job]:jobs) SetEvent(job->cancellation);
         for(auto& [id,job]:jobs) if(job->thread.joinable()) job->thread.join();
         jobs.clear();
@@ -537,13 +551,14 @@ public:
         enabled=false; if(metrics) metrics->enabled=0;
         if(hook) { UnhookWindowsHookEx(hook); hook=nullptr; }
         if(mouseHook) { UnhookWindowsHookEx(mouseHook); mouseHook=nullptr; }
-        repeatButtons.clear();
+        mouseBindings.clear();
         if(current==this) current=nullptr;
         CancelAll(); pressed.clear();
     }
     void Reap() { for(auto i=jobs.begin();i!=jobs.end();) { if(i->second->done.load(std::memory_order_acquire)) { if(i->second->thread.joinable()) i->second->thread.join();i=jobs.erase(i); } else ++i; } }
     void Tick() {
         Reap();
+        if (!pendingReleases.empty() && !foreground(profile.program)) pendingReleases.clear();
         for(auto& [id,job]:jobs) if(!foreground(job->program)) SetEvent(job->cancellation);
     }
     std::shared_ptr<Job> NoticeJob() const {
@@ -594,7 +609,7 @@ public:
             Input(key, false);
             return true;
         }
-        if (!repeatButtons.count(key) || (owner && GetAncestor(WindowFromPoint(data.pt), GA_ROOTOWNER) == owner))
+        if (!mouseBindings.count(key) || (owner && GetAncestor(WindowFromPoint(data.pt), GA_ROOTOWNER) == owner))
             return false;
         if (Input(key, true)) return true;
         pressed.erase(key);
@@ -618,6 +633,20 @@ public:
             } else {
                 if(!KeyMatches(macro.triggerKey, key)) continue;
                 auto id="trigger:"+std::to_string(macro.id)+":"+std::to_string(key);
+                // 按下时匹配组合键，松开主键时只执行已配对的那一次。
+                if (macro.triggerOnRelease) {
+                    if (first && matches && std::all_of(macro.modifiers.begin(), macro.modifiers.end(),
+                            [&](unsigned mod) { return Modifier(mod); })) {
+                        pendingReleases.insert(id);
+                    }
+                    if (down) {
+                        if (pendingReleases.count(id)) handled = true;
+                    } else if (pendingReleases.erase(id)) {
+                        if (matches) Start(id, macro, true);
+                        handled = true;
+                    }
+                    continue;
+                }
                 const bool stopOnRelease = macro.behavior == "latch" || macro.stopOnRelease;
                 if(!down && stopOnRelease && jobs.count(id)) { Stop(id); handled=true; continue; }
                 if(!matches || !std::all_of(macro.modifiers.begin(),macro.modifiers.end(),[&](unsigned mod) { return Modifier(mod); })) continue;

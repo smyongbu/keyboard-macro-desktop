@@ -270,6 +270,7 @@ struct Macro {
     std::vector<std::string> loopKeyNames;
     int repeatCount = 0;
     bool stopOnRelease = false;
+    bool triggerOnRelease = false;
     unsigned triggerKey = 0;
     std::vector<unsigned> modifiers;
     std::vector<Step> steps;
@@ -359,8 +360,19 @@ inline Profile ParseProfile(const Json& data) {
         // 旧版的 hold 只表示多轮执行，缺少新字段时仍采用开关触发。
         macro.stopOnRelease = (macro.behavior == "once" || macro.behavior == "hold") &&
                               item.value("stopOnRelease", false);
+        macro.triggerOnRelease = !macro.stopOnRelease && macro.behavior != "latch" &&
+                                 macro.behavior != "repeat" && item.value("triggerOnRelease", false);
+        if (macro.triggerOnRelease) {
+            macro.behavior = "once";
+            macro.repeatCount = 1;
+        }
         macro.trigger = item.value("trigger", std::string());
         auto trigger = Keys(macro.trigger, false);
+        if (trigger.empty()) {
+            for (unsigned i = 0; i < WheelUpStep - MouseStepBase; ++i) {
+                if (macro.trigger == MouseStepNames[i]) trigger.push_back(MouseStepBase + i);
+            }
+        }
         if (!trigger.empty()) { macro.triggerKey = trigger.back(); trigger.pop_back(); macro.modifiers = trigger; }
         const auto addLoopKey = [&](const std::string& name) {
             if (macro.behavior != "hold" || macro.repeatCount != 0 || name.empty()) return;

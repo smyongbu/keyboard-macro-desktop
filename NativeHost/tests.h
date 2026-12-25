@@ -264,22 +264,21 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
         engine.Disable();
         Require(size()==4 && (events.back().second & KEYEVENTF_KEYUP),"退出时未释放长按键");
     }
-    for (const bool stopWithSwitch : {false, true}) {
+    for (const bool wasReleaseTrigger : {false, true}) {
         events.clear();
         Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
         Macro macro;
         macro.id=1; macro.enabled=true; macro.behavior="hold"; macro.triggerKey=VK_F6;
         macro.steps={{{0x41},5,5},{{0x42},0,30}};
         macro.lastStepName="B";
+        macro.triggerOnRelease = wasReleaseTrigger;
         Profile profile; profile.macros={macro};
         engine.Apply(true,profile);
         engine.Input(VK_F6,true);
-        engine.Input(VK_F6,false);
         for (int i=0;i<500 && size()<3;++i) Sleep(2);
         Sleep(80);
         Require(size()==3 && engine.Jobs()==1 && !engine.HasUnlimitedLoop() && engine.HeldLastKeyName()==L"B", "零时长末键状态不正确");
-        if (stopWithSwitch) engine.SetEnabled(false);
-        else { engine.Input(VK_F6,true); engine.Input(VK_F6,false); }
+        Require(engine.Input(VK_F6,false), "松开触发键未结束保持末键");
         wait(engine);
         Require(engine.HeldLastKeyName().empty() && size()==4 && events.back().first==0x42 && (events.back().second & KEYEVENTF_KEYUP),
                 "停止后未释放零时长末键");
@@ -329,6 +328,24 @@ inline void SelfTest(const fs::path& directory,Logger& logger) {
                 events.front().second==KEYEVENTF_EXTENDEDKEY &&
                 events.back().second==(KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
                 "回放未保留小键盘 Enter 的扩展键标志");
+    }
+    for (const auto* binding : {"F8", "鼠标右键"}) {
+        events.clear();
+        Engine engine(logger, nullptr, true, emit, [](const std::wstring&) { return true; });
+        Json item{{"id",1},{"trigger",binding},{"behavior","hold"},{"repeatCount",3},{"triggerOnRelease",true},
+                  {"steps",Json::array({{{"key","a"},{"hold",5},{"gap",5}}})}};
+        engine.Apply(true, ParseProfile(Json{{"macros",Json::array({item})}}));
+        auto input = [&](bool down) {
+            return std::string(binding) == "F8" ? engine.Input(VK_F8, down)
+                : engine.MouseInput(down ? WM_RBUTTONDOWN : WM_RBUTTONUP, {});
+        };
+        Require(!input(false), "未按下就松开不应触发");
+        Require(input(true) && input(true), "未接管按下或重复按下");
+        Require(engine.Jobs() == 0 && size() == 0, "松开触发提前执行");
+        Require(input(false), "松开未触发");
+        wait(engine);
+        Require(size() == 2 && !input(false), "松开触发次数错误");
+        engine.Disable();
     }
     for(const auto* behavior:{"once","hold","repeat","latch"}) {
         events.clear();Engine engine(logger,nullptr,true,emit,[](const std::wstring&){return true;});
